@@ -120,6 +120,8 @@ class PlaybackService : MediaLibraryService() {
     /** The other player: idle, or fading in the next track. */
     private var spare: ExoPlayer? = null
     private var mediaSession: MediaLibrarySession? = null
+    /** Queue index the active player was on (to tell "next" from other jumps). */
+    private var lastActiveIndex = C.INDEX_UNSET
 
     // ---- Android Auto (v1.6.0) ----
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -450,6 +452,20 @@ class PlaybackService : MediaLibraryService() {
     /** Attached to whichever player is active. */
     private val activeListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val p = player
+            val newIndex = p?.currentMediaItemIndex ?: C.INDEX_UNSET
+            val movedOn = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && newIndex == lastActiveIndex + 1)
+            lastActiveIndex = newIndex
+            // "Start at vocals" without a crossfade (crossfade off, gapless
+            // album, or the Next button): jump past the intro.
+            if (!fading && movedOn && p != null &&
+                com.oniel.music.data.VocalStart.isEnabled(this@PlaybackService)
+            ) {
+                com.oniel.music.data.VocalStart.startFor(mediaItem?.mediaId)?.let { start ->
+                    if (p.currentPosition < start - 1_000L) p.seekTo(start)
+                }
+            }
             preloadUpcoming()
             // A new track on the active player: its loudness starts over.
             // (During a fade the active player is the outgoing one, whose
@@ -741,7 +757,11 @@ class PlaybackService : MediaLibraryService() {
         // (switched off again when the fade ends).
         incoming.skipSilenceEnabled = true
         incoming.repeatMode = main.repeatMode
-        incoming.setMediaItems(items, nextIndex, 0L)
+        // "Start at vocals": the next song fades in already at the singing.
+        val startMs = if (com.oniel.music.data.VocalStart.isEnabled(this)) {
+            com.oniel.music.data.VocalStart.startFor(items[nextIndex].mediaId) ?: 0L
+        } else 0L
+        incoming.setMediaItems(items, nextIndex, startMs)
         incoming.shuffleModeEnabled = main.shuffleModeEnabled
         incoming.prepare()
         incoming.playWhenReady = true
@@ -763,6 +783,7 @@ class PlaybackService : MediaLibraryService() {
         outgoing.addListener(spareListener)
         player = incoming
         spare = outgoing
+        lastActiveIndex = incoming.currentMediaItemIndex
         mediaSession?.player = incoming
         outgoing.stop()
         outgoing.clearMediaItems()

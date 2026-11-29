@@ -861,3 +861,9 @@ families by time of day. Tracks now carry `genres` + `year`
   background (the app also sends the auth header on connect).
 - Off the main thread too: You might enjoy, the genre "In library" index,
   listening-stats building.
+
+## v2.5.5 — Start at vocals
+- New "🎤 Start at vocals" chip on the player screen (saved setting).
+- When on, the next song in the queue starts ~0.4 s before its first sung line (from synced lyrics); crossfade still applies.
+- Songs without synced lyrics, intros under 5 s, or a first line past 60% of the song start from the beginning.
+- Next 2–3 queue tracks' lyrics are prefetched so the jump is instant.

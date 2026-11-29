@@ -316,6 +316,44 @@ class PlayerController(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // ---- Start at vocals ----
+
+    var startAtVocals by mutableStateOf(com.oniel.music.data.VocalStart.isEnabled(application))
+        private set
+
+    fun setStartAtVocals(on: Boolean) {
+        startAtVocals = on
+        com.oniel.music.data.VocalStart.setEnabled(getApplication<Application>(), on)
+        if (on) prefetchVocalStarts()
+    }
+
+    /**
+     * Find where the singing starts in the next couple of songs (from their
+     * synced lyrics), so PlaybackService can start them there.
+     */
+    private fun prefetchVocalStarts() {
+        if (!startAtVocals) return
+        val c = client ?: return
+        val ctrl = controller
+        val next = buildList {
+            val n = ctrl?.nextMediaItemIndex ?: -1
+            if (n >= 0) queue.getOrNull(n)?.let { add(it) }
+            queue.getOrNull(currentIndex + 1)?.let { add(it) }
+            queue.getOrNull(currentIndex + 2)?.let { add(it) }
+        }.distinctBy { it.id }.filter { !com.oniel.music.data.VocalStart.isKnown(it.id) }
+        if (next.isEmpty()) return
+        viewModelScope.launch {
+            for (t in next) {
+                // Network trouble: leave it unknown so it's tried again later.
+                val lines = try { c.getLyrics(t.id) } catch (e: Exception) { continue }
+                com.oniel.music.data.VocalStart.remember(
+                    t.id,
+                    com.oniel.music.data.VocalStart.fromLyrics(lines, ticksToMs(t.runTimeTicks))
+                )
+            }
+        }
+    }
+
     /** Stop playback and clear the queue (used on logout). */
     fun stopPlayback() {
         controller?.stop()
@@ -479,6 +517,7 @@ class PlayerController(application: Application) : AndroidViewModel(application)
         positionMs = 0L
         durationMs = ticksToMs(track.runTimeTicks)
         lastProgressReportMs = 0L
+        prefetchVocalStarts()
         viewModelScope.launch {
             val c = client ?: return@launch
             // Close the previous track's play session first (same coroutine,

@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -451,6 +453,23 @@ fun PlayerScreen(
                         repeatOne = player.repeatMode == 2
                     )
                 }
+            }
+        }
+
+        item {
+            // Start at vocals: on track change, jump to the first sung line.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                @OptIn(ExperimentalMaterial3Api::class)
+                FilterChip(
+                    selected = player.startAtVocals,
+                    onClick = { player.setStartAtVocals(!player.startAtVocals) },
+                    label = { Text("\uD83C\uDFA4  Start at vocals") }
+                )
             }
         }
 
