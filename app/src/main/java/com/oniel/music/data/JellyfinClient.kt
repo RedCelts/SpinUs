@@ -52,7 +52,7 @@ class JellyfinClient(
         /** Session-message headers for stats sharing between Oniel Music apps. */
         const val STATS_REQUEST = "onielmusic:stats-request"
         const val STATS_REPLY = "onielmusic:stats-reply"
-        const val CLIENT_VERSION = "1.6.0"
+        const val CLIENT_VERSION = "1.6.1"
         /** Track ids per playlist request (keeps the URL short). */
         private const val PLAYLIST_CHUNK = 100
         /**
@@ -168,8 +168,48 @@ class JellyfinClient(
             "IncludeItemTypes=MusicAlbum&Recursive=true" +
                 "&Fields=DateCreated,PremiereDate,UserData"
         )
-        return json.optJSONArray("Items")?.toAlbumList().orEmpty()
+        return withContext(Dispatchers.Default) { json.optJSONArray("Items")?.toAlbumList().orEmpty() }
     }
+
+    // ---- Incremental library sync (v1.6.1) ----
+
+    private val trackListFields =
+        "&Fields=Album,AlbumArtist,Artists,AlbumId,RunTimeTicks,UserData,PremiereDate,Genres,ProductionYear"
+
+    /**
+     * Songs added or changed since [sinceIso] — new files, edited tags
+     * (MinDateLastSaved) or new plays / favorites (MinDateLastSavedForUser).
+     */
+    suspend fun getTracksChangedSince(sinceIso: String): List<Track> = coroutineScope {
+        val since = URLEncoder.encode(sinceIso, "UTF-8")
+        val meta = async {
+            getItems("IncludeItemTypes=Audio&Recursive=true&MinDateLastSaved=$since$trackListFields")
+        }
+        val user = async {
+            getItems("IncludeItemTypes=Audio&Recursive=true&MinDateLastSavedForUser=$since$trackListFields")
+        }
+        val a = meta.await()
+        val b = user.await()
+        withContext(Dispatchers.Default) {
+            (a.optJSONArray("Items")?.toTrackList().orEmpty() + b.optJSONArray("Items")?.toTrackList().orEmpty())
+                .distinctBy { it.id }
+        }
+    }
+
+    /** Albums added or changed since [sinceIso]. */
+    suspend fun getAlbumsChangedSince(sinceIso: String): List<Album> {
+        val since = URLEncoder.encode(sinceIso, "UTF-8")
+        val json = getItems(
+            "IncludeItemTypes=MusicAlbum&Recursive=true&MinDateLastSaved=$since" +
+                "&Fields=DateCreated,PremiereDate,UserData"
+        )
+        return withContext(Dispatchers.Default) { json.optJSONArray("Items")?.toAlbumList().orEmpty() }
+    }
+
+    /** How many items of a type the library has (to notice deletions). */
+    suspend fun countItems(type: String): Int =
+        getItems("IncludeItemTypes=$type&Recursive=true&Limit=0&EnableTotalRecordCount=true")
+            .optInt("TotalRecordCount", -1)
 
     /**
      * All albums, with play data filled in from their tracks.
@@ -183,9 +223,12 @@ class JellyfinClient(
      * [Album.playCount] is the sum of the tracks' play counts.
      * Prefer this whenever the UI needs play-based album shelves.
      */
-    suspend fun getAlbumsWithTrackPlayData(): List<Album> {
-        val albums = getAlbums()
-        val tracksByAlbum = getTracks().groupBy { it.albumId }
+    suspend fun getAlbumsWithTrackPlayData(): List<Album> =
+        withPlayData(getAlbums(), getTracks())
+
+    /** [albums] with play count / last played summed from their [tracks] (no network). */
+    fun withPlayData(albums: List<Album>, tracks: List<Track>): List<Album> {
+        val tracksByAlbum = tracks.groupBy { it.albumId }
         return albums.map { album ->
             val albumTracks = tracksByAlbum[album.id].orEmpty()
             if (albumTracks.isEmpty()) {
@@ -207,7 +250,7 @@ class JellyfinClient(
             "IncludeItemTypes=Audio&Recursive=true" +
                 "&Fields=Album,AlbumArtist,Artists,AlbumId,RunTimeTicks,UserData,PremiereDate,Genres,ProductionYear"
         )
-        return json.optJSONArray("Items")?.toTrackList().orEmpty()
+        return withContext(Dispatchers.Default) { json.optJSONArray("Items")?.toTrackList().orEmpty() }
     }
 
     /** Albums ordered by most recently played first. */
@@ -416,7 +459,7 @@ class JellyfinClient(
         getItems(
             "IncludeItemTypes=Audio&Recursive=true" +
                 "&Fields=Album,AlbumArtist,Artists,AlbumId,RunTimeTicks&EnableUserData=false"
-        ).optJSONArray("Items")?.toTrackList().orEmpty()
+        ).let { json -> withContext(Dispatchers.Default) { json.optJSONArray("Items")?.toTrackList().orEmpty() } }
 
     /**
      * Every artist that has a photo, keyed by lower-case name (for the
@@ -1056,12 +1099,13 @@ class JellyfinClient(
         val request = authedRequest(path).get().build()
         val body = executeRaw(request, what)
             ?: throw IOException("no response body for $what")
-        return JSONObject(body)
+        // Big library answers: parse off the main thread.
+        return withContext(Dispatchers.Default) { JSONObject(body) }
     }
 
     private suspend fun executeJson(request: Request, what: String): JSONObject {
         val body = executeRaw(request, what) ?: throw IOException("no response body for $what")
-        return JSONObject(body)
+        return withContext(Dispatchers.Default) { JSONObject(body) }
     }
 
     /**

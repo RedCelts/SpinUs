@@ -79,15 +79,17 @@ class AutoLibrary(private val context: Context) {
             }
         }
         if (tracks.isEmpty()) {
-            HomeDiskCache.load(context)?.let { d ->
-                tracks = d.allTracks
-                albums = d.libraryAlbums
+            LibrarySync.loadLocal(context)?.let { lib ->
+                tracks = lib.tracks
+                albums = lib.albums
             }
         }
         val c = client() ?: return@withLock
         try {
-            tracks = c.getTracks()
-            albums = c.getAlbums()
+            // Only what changed since the last sync.
+            val lib = LibrarySync.sync(c, context)
+            tracks = lib.tracks
+            albums = lib.albums
             loadedAt = System.currentTimeMillis()
         } catch (e: Exception) {
             // Keep the saved copy.

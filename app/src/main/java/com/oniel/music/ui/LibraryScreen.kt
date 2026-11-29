@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import com.oniel.music.data.ArtistHit
 import kotlinx.coroutines.async
@@ -107,22 +108,20 @@ fun LibraryScreen(
                     } catch (e: Exception) { }
                 }
             }
-            // Nothing in memory: the copy saved on the phone, if any.
+            // Nothing in memory: the library copy saved on the phone.
             if (LibraryCache.best() == null) {
-                HomeDiskCache.load(context)?.let { d ->
-                    if (HomeCache.data == null) HomeCache.restore(d)
-                    albums = d.libraryAlbums
-                    tracks = d.allTracks
+                LibrarySync.loadLocal(context)?.let { lib ->
+                    albums = lib.albums
+                    tracks = lib.tracks
                     loading = false
                 }
             }
-            // Refresh from the server only when what we have is old.
+            // Bring it up to date only when old — and then only what changed.
             if (LibraryCache.needsRefresh()) {
                 try {
-                    val a = async { client.getAlbums() }
-                    val t = async { client.getTracks() }
-                    albums = a.await()
-                    tracks = t.await()
+                    val lib = LibrarySync.sync(client, context)
+                    albums = lib.albums
+                    tracks = lib.tracks
                     LibraryCache.store(albums, tracks)
                 } catch (e: Exception) {
                     // Keep what's shown; tabs still render.
@@ -134,16 +133,21 @@ fun LibraryScreen(
 
     // Singles only: songs with no album, or from a release of 1-3 tracks
     // (a single, maybe with a remix) - not songs from full albums.
-    val singles = remember(tracks) {
-        // Release size = how many of its songs are in the library.
-        val albumSize = tracks.groupingBy { it.albumId }.eachCount()
-        tracks.filter { t ->
-            val id = t.albumId
-            id == null || (albumSize[id] ?: 0) <= 3
+    // Worked out off the main thread (big libraries).
+    val singles by produceState(initialValue = emptyList<Track>(), tracks) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            // Release size = how many of its songs are in the library.
+            val albumSize = tracks.groupingBy { it.albumId }.eachCount()
+            tracks.filter { t ->
+                val id = t.albumId
+                id == null || (albumSize[id] ?: 0) <= 3
+            }
         }
     }
-    val liked = remember(tracks) {
-        tracks.filter { client.favoriteOverride(it.id) ?: it.isFavorite }
+    val liked by produceState(initialValue = emptyList<Track>(), tracks) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            tracks.filter { client.favoriteOverride(it.id) ?: it.isFavorite }
+        }
     }
 
     Column(
@@ -261,15 +265,17 @@ private fun ArtistsSection(
     client: JellyfinClient,
     onArtistClick: (String) -> Unit
 ) {
-    val artists = remember(tracks) {
-        tracks
-            .flatMap { it.artists.ifEmpty { listOf(it.albumArtist) } }
-            .filter { it.isNotBlank() }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key }
+    val artists by produceState(initialValue = emptyList<String>(), tracks) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            tracks
+                .flatMap { it.artists.ifEmpty { listOf(it.albumArtist) } }
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key }
+        }
     }
     LazyColumn(contentPadding = PaddingValues(bottom = bottomChromePadding())) {
         items(artists, key = { it }) { artist ->

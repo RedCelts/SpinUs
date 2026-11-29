@@ -827,3 +827,23 @@ families by time of day. Tracks now carry `genres` + `year`
   canvas (fills the launcher's mask), background #0A0F10; legacy square
   (dark rounded square) and round icons for every density.
 - Release APK is now `SpinUs-v<version>.apk`, titled "SpinUs …".
+
+## v1.6.1 — Instant open, no freezes, incremental library sync (2026-11-28)
+- Freezes: big server answers were parsed (`JSONObject`, `toTrackList`)
+  and Home's scoring / picks / rules ran on the main thread. Now JSON
+  parsing (`getJson`, `executeJson`), list conversion (`getTracks`,
+  `getAlbums`, `getTrackIndex`), Home shelf scoring, picks, stations,
+  stats building, the genre library index and the Library tabs'
+  singles / liked / artists lists all run on background dispatchers.
+- Home used to download the whole library twice per refresh
+  (`getAlbumsWithTrackPlayData` re-fetched albums + songs). Now:
+  `LibrarySync` keeps songs + albums on the phone (`files/library.json`)
+  and each sync asks only for changes since the last one
+  (`MinDateLastSaved` + `MinDateLastSavedForUser`, 10-min overlap),
+  merged by id; a server count mismatch (deletions) or 24 h since the last
+  full download → full download. One sync at a time; a sync < 60 s old is
+  reused. Album play data is derived locally (`withPlayData`).
+- `HomeDiskCache` (v2) now saves Home's finished shelves + You might enjoy
+  + stations + Made for you (small file, no library) → drawn on the first
+  frames; the library copy loads next; then the quiet sync. Home, Library
+  and Android Auto all use LibrarySync.

@@ -537,12 +537,16 @@ object LibraryIndex {
         val now = System.currentTimeMillis()
         cached?.let { if (now - builtAt < TTL_MS) return it }
         // Reuse Home's song list when it's there (no second full read).
-        val songs = HomeCache.data?.allTracks?.takeIf { it.isNotEmpty() } ?: client.getTrackIndex()
-        val map = HashMap<String, Track>()
-        songs.forEach { t ->
-            (t.artists + t.albumArtist).filter { it.isNotBlank() }.forEach { artist ->
-                map.putIfAbsent(key(artist, t.title), t)
+        val songs = LibraryCache.best()?.tracks?.takeIf { it.isNotEmpty() }
+            ?: client.getTrackIndex()
+        val map = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val m = HashMap<String, Track>()
+            songs.forEach { t ->
+                (t.artists + t.albumArtist).filter { it.isNotBlank() }.forEach { artist ->
+                    m.putIfAbsent(key(artist, t.title), t)
+                }
             }
+            m
         }
         cached = map
         builtAt = now

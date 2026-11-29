@@ -306,11 +306,14 @@ class PlayerController(application: Application) : AndroidViewModel(application)
         val tracks = LibraryCache.best()?.tracks?.takeIf { it.isNotEmpty() }
             ?: try { c?.getTrackIndex() } catch (e: Exception) { null }
             ?: emptyList()
-        return com.oniel.music.data.ListeningStats.build(
-            userName = c?.userName.orEmpty(),
-            entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { playLog.getEntries() },
-            tracksById = tracks.associateBy { it.id }
-        )
+        val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { playLog.getEntries() }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.oniel.music.data.ListeningStats.build(
+                userName = c?.userName.orEmpty(),
+                entries = entries,
+                tracksById = tracks.associateBy { it.id }
+            )
+        }
     }
 
     /** Stop playback and clear the queue (used on logout). */
