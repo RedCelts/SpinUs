@@ -378,6 +378,34 @@ class SpinUsClient(
     /** Favorite flag changed in this session, if any (lists may be older). */
     fun favoriteOverride(itemId: String): Boolean? = favoriteOverrides[itemId]
 
+    // ---- Light refresh for the library copy on the phone (v2.5.4) ----
+
+    /** What the last library scan found (to tell if songs / albums changed). */
+    data class ScanInfo(val tracks: Int, val albums: Int, val artists: Int, val read: Int, val finishedAt: String)
+
+    suspend fun libraryScanInfo(): ScanInfo? {
+        val j = getJson("/api/library/status", "library status").optJSONObject("lastScan") ?: return null
+        if (j.optString("status") != "ok") return null
+        return ScanInfo(
+            tracks = j.optInt("tracks", -1),
+            albums = j.optInt("albums", -1),
+            artists = j.optInt("artists", -1),
+            read = j.optInt("read", 0),
+            finishedAt = j.optString("finishedAt")
+        )
+    }
+
+    /** Your most recently played songs, with their play data. */
+    suspend fun recentlyPlayedTracks(limit: Int = 300): List<Track> =
+        tracks("/api/tracks?sort=played&order=desc&limit=$limit")
+
+    /** Every song you've liked. */
+    suspend fun favoriteTracks(): List<Track> = tracks("/api/tracks?favorites=true")
+
+    /** Albums you've played lately, with play data summed from their songs. */
+    suspend fun recentlyPlayedAlbumsForSync(limit: Int = 150): List<Album> =
+        albums("/api/albums?sort=played&order=desc&limit=$limit")
+
     /** A station: songs similar to an artist, album, song, genre or playlist. */
     suspend fun getInstantMix(itemId: String, limit: Int = 100): List<Track> =
         tracks("/api/items/$itemId/mix?limit=$limit")

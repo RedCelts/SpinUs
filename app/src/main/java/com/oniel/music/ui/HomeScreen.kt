@@ -114,36 +114,48 @@ fun HomeScreen(
     }
 
     LaunchedEffect(Unit) {
-        // Fresh app start: show last session's Home from the phone at once.
+        // 1) Fresh app start: last session's finished Home (a small file:
+        //    shelves, You might enjoy, Made for you) on the first frames.
         if (cached == null) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HomeDiskCache.load(context) }?.let { d ->
-                if (HomeCache.data == null) HomeCache.restore(d)
+            HomeDiskCache.load(context)?.let { saved ->
+                val d = saved.data
                 tiles = d.tiles
                 newReleases = d.newReleases
                 rediscover = d.rediscover
                 recentlyPlayed = d.recentlyPlayed
                 recentlyAdded = d.recentlyAdded
                 topArtists = d.topArtists
-                allTracks = d.allTracks
-                libraryAlbums = d.libraryAlbums
+                picks = saved.picks
+                stations = saved.stations
+                mixes = saved.mixes
+                HomeCache.picks = saved.picks
+                HomeCache.stations = saved.stations
+                HomeCache.mixes = saved.mixes
                 loading = false
             }
         }
+        // 2) The library copy on the phone (picks, mixes, matching).
+        if (allTracks.isEmpty()) {
+            LibrarySync.loadLocal(context)?.let { lib ->
+                // The saved picks belong to this copy: don't redo them yet.
+                if (picks.isNotEmpty() || mixes.isNotEmpty()) HomeCache.picksFor = lib.albums
+                allTracks = lib.tracks
+                libraryAlbums = lib.albums
+            }
+        }
         if (cached != null && !HomeCache.isStale()) return@LaunchedEffect
+        // 3) Quietly bring it up to date: full download only when the
+        //    library changed, else just your play data and likes.
         try {
             val nowMs = System.currentTimeMillis()
-            // The library reads at the same time, not one after another.
-            // Albums already carry their tracks' play data, so one album
-            // list serves both uses (it used to be downloaded twice).
-            val (albums, albumsWithPlays, tracks, added) = coroutineScope {
-                val a = async { client.getAlbums() }
-                val t = async { client.getTracks() }
-                val n = async { client.getRecentlyAddedAlbums(30) }
-                val all = a.await()
-                HomeLoad(all, all, t.await(), n.await())
+            val (lib, added) = coroutineScope {
+                val l = async { LibrarySync.sync(client, context) }
+                val n = async { try { client.getRecentlyAddedAlbums(30) } catch (e: Exception) { recentlyAdded } }
+                l.await() to n.await()
             }
-            // The shelf maths runs off the main thread, so the screen
-            // never freezes while a big library is scored.
+            val tracks = lib.tracks
+            val albums = lib.albums
+            val albumsWithPlays = albums
             val fresh = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val fTiles = Scoring.scoreTiles(tracks, nowMs)
             val fNew = Scoring.newReleases(albums, nowMs)
@@ -180,10 +192,11 @@ fun HomeScreen(
             allTracks = fresh.allTracks
             libraryAlbums = fresh.libraryAlbums
             HomeCache.store(fresh)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HomeDiskCache.save(context, fresh) }
+            LibraryCache.store(fresh.libraryAlbums, fresh.allTracks)
+            HomeDiskCache.save(context, fresh)
         } catch (e: Exception) {
             // Keep showing the saved shelves if there are any.
-            if (HomeCache.data == null) loadError = true
+            if (tiles.isEmpty() && recentlyPlayed.isEmpty()) loadError = true
         } finally {
             loading = false
         }
@@ -203,12 +216,14 @@ fun HomeScreen(
             com.oniel.music.data.Taste.build(plays, allTracks, nowMs) to
                 com.oniel.music.data.RuleContext(allTracks, plays, signals, nowMs)
         }
-        picks = try {
-            recs.youMightEnjoy(client, profile, libraryAlbums, allTracks, plays, nowMs)
-                // Guardrails 2 + 3 on single-song picks.
-                .filter { p -> p !is com.oniel.music.data.Pick.TrackPick || ctx.recommendable(p.track) }
-        } catch (e: Exception) {
-            emptyList()
+        picks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            try {
+                recs.youMightEnjoy(client, profile, libraryAlbums, allTracks, plays, nowMs)
+                    // Guardrails 2 + 3 on single-song picks.
+                    .filter { p -> p !is com.oniel.music.data.Pick.TrackPick || ctx.recommendable(p.track) }
+            } catch (e: Exception) {
+                emptyList()
+            }
         }
         HomeCache.picks = picks
         // Rule 7: stations seeded by your top artists of the last 60 days,
@@ -244,6 +259,8 @@ fun HomeScreen(
         }
         HomeCache.mixes = mixes
         HomeCache.picksFor = libraryAlbums
+        // Save the finished Home for the next app start.
+        HomeCache.data?.let { HomeDiskCache.save(context, it, picks, stations, mixes) }
         // (Recommended additions, New releases, Rediscover and Recommended
         // stations were removed from Home.)
     }
@@ -664,12 +681,6 @@ private fun StationCard(
     }
 }
 
-private data class HomeLoad(
-    val albums: List<Album>,
-    val albumsWithPlays: List<Album>,
-    val tracks: List<Track>,
-    val added: List<Album>
-)
 
 /**
  * Home's last load, kept while the app runs so going back to Home is

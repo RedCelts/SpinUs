@@ -17,41 +17,64 @@ import java.io.File
  */
 object HomeDiskCache {
     private const val FILE = "home_cache.json"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     private fun file(context: Context) = File(context.filesDir, FILE)
 
-    suspend fun load(context: Context): HomeCache.Data? = withContext(Dispatchers.IO) {
+    /** Home's finished shelves (small: drawn on the first frame). */
+    class Shelves(
+        val data: HomeCache.Data,
+        val picks: List<com.oniel.music.data.Pick>,
+        val stations: List<ArtistStation>,
+        val mixes: List<com.oniel.music.data.Mix>
+    )
+
+    suspend fun load(context: Context): Shelves? = withContext(Dispatchers.IO) {
         try {
             val f = file(context)
             if (!f.exists()) return@withContext null
-            val o = JSONObject(f.readText())
-            if (o.optInt("v") != VERSION) return@withContext null
-            HomeCache.Data(
-                tiles = o.tracks("tiles"),
-                newReleases = o.albums("newReleases"),
-                rediscover = o.albums("rediscover"),
-                recentlyPlayed = o.albums("recentlyPlayed"),
-                recentlyAdded = o.albums("recentlyAdded"),
-                topArtists = o.optJSONArray("topArtists")?.let { arr ->
-                    (0 until arr.length()).map { i ->
-                        val s = arr.getJSONObject(i)
-                        ArtistStation(
-                            name = s.optString("name"),
-                            plays = s.optInt("plays"),
-                            coverAlbum = s.optJSONObject("cover")?.toAlbum()
-                        )
-                    }
-                }.orEmpty(),
-                allTracks = o.tracks("allTracks"),
-                libraryAlbums = o.albums("libraryAlbums")
-            )
+            val text = f.readText()
+            withContext(Dispatchers.Default) {
+                val o = JSONObject(text)
+                if (o.optInt("v") != VERSION) return@withContext null
+                Shelves(
+                    data = HomeCache.Data(
+                        tiles = o.tracks("tiles"),
+                        newReleases = o.albums("newReleases"),
+                        rediscover = o.albums("rediscover"),
+                        recentlyPlayed = o.albums("recentlyPlayed"),
+                        recentlyAdded = o.albums("recentlyAdded"),
+                        topArtists = o.stations("topArtists"),
+                        // The library itself lives in LibrarySync's file.
+                        allTracks = emptyList(),
+                        libraryAlbums = emptyList()
+                    ),
+                    picks = o.optJSONArray("picks")?.let { a ->
+                        (0 until a.length()).mapNotNull { a.getJSONObject(it).toPick() }
+                    }.orEmpty(),
+                    stations = o.stations("stations"),
+                    mixes = o.optJSONArray("mixes")?.let { a ->
+                        (0 until a.length()).map { i ->
+                            val m = a.getJSONObject(i)
+                            com.oniel.music.data.Mix(
+                                m.optString("id"), m.optString("t"), m.optString("s"), m.tracks("tr")
+                            )
+                        }
+                    }.orEmpty()
+                )
+            }
         } catch (e: Exception) {
             null // Corrupt or old file: just load from the server.
         }
     }
 
-    suspend fun save(context: Context, d: HomeCache.Data) = withContext(Dispatchers.IO) {
+    suspend fun save(
+        context: Context,
+        d: HomeCache.Data,
+        picks: List<com.oniel.music.data.Pick> = HomeCache.picks,
+        stations: List<ArtistStation> = HomeCache.stations,
+        mixes: List<com.oniel.music.data.Mix> = HomeCache.mixes
+    ) = withContext(Dispatchers.Default) {
         try {
             val o = JSONObject().apply {
                 put("v", VERSION)
@@ -60,29 +83,99 @@ object HomeDiskCache {
                 put("rediscover", d.rediscover.toJsonAlbums())
                 put("recentlyPlayed", d.recentlyPlayed.toJsonAlbums())
                 put("recentlyAdded", d.recentlyAdded.toJsonAlbums())
-                put("topArtists", JSONArray().apply {
-                    d.topArtists.forEach { s ->
+                put("topArtists", d.topArtists.toJsonStations())
+                put("stations", stations.toJsonStations())
+                put("picks", JSONArray().apply { picks.forEach { put(it.toJson()) } })
+                put("mixes", JSONArray().apply {
+                    mixes.forEach { m ->
                         put(JSONObject().apply {
-                            put("name", s.name)
-                            put("plays", s.plays)
-                            s.coverAlbum?.let { put("cover", it.toJson()) }
+                            put("id", m.id); put("t", m.title); put("s", m.subtitle)
+                            put("tr", m.tracks.toJsonTracks())
                         })
                     }
                 })
-                put("allTracks", d.allTracks.toJsonTracks())
-                put("libraryAlbums", d.libraryAlbums.toJsonAlbums())
             }
-            // Write then rename, so a crash mid-write never leaves half a file.
-            val tmp = File(context.filesDir, "$FILE.tmp")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file(context))
+            val text = o.toString()
+            withContext(Dispatchers.IO) {
+                // Write then rename, so a crash mid-write never leaves half a file.
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                tmp.writeText(text)
+                tmp.renameTo(file(context))
+            }
         } catch (e: Exception) {
             // Not saved: next start just loads from the server.
         }
     }
 
+    private fun List<ArtistStation>.toJsonStations() = JSONArray().apply {
+        forEach { s ->
+            put(JSONObject().apply {
+                put("name", s.name)
+                put("plays", s.plays)
+                s.coverAlbum?.let { put("cover", it.toJson()) }
+            })
+        }
+    }
+
+    private fun JSONObject.stations(key: String) = optJSONArray(key)?.let { arr ->
+        (0 until arr.length()).map { i ->
+            val s = arr.getJSONObject(i)
+            ArtistStation(
+                name = s.optString("name"),
+                plays = s.optInt("plays"),
+                coverAlbum = s.optJSONObject("cover")?.toAlbum()
+            )
+        }
+    }.orEmpty()
+
+    private fun com.oniel.music.data.Pick.toJson() = JSONObject().apply {
+        put("why", reason)
+        when (val p = this@toJson) {
+            is com.oniel.music.data.Pick.AlbumPick -> { put("k", "a"); put("al", p.album.toJson()) }
+            is com.oniel.music.data.Pick.ArtistPick -> {
+                put("k", "r"); put("n", p.name); p.coverAlbum?.let { put("al", it.toJson()) }
+            }
+            is com.oniel.music.data.Pick.TrackPick -> { put("k", "t"); put("tr", p.track.toJson()) }
+        }
+    }
+
+    private fun JSONObject.toPick(): com.oniel.music.data.Pick? {
+        val why = optString("why")
+        return when (optString("k")) {
+            "a" -> com.oniel.music.data.Pick.AlbumPick(getJSONObject("al").toAlbum(), why)
+            "r" -> com.oniel.music.data.Pick.ArtistPick(optString("n"), optJSONObject("al")?.toAlbum(), why)
+            "t" -> com.oniel.music.data.Pick.TrackPick(getJSONObject("tr").toTrack(), why)
+            else -> null
+        }
+    }
+
+    // ---- The whole library (LibrarySync's file) ----
+
+    internal fun libraryToJson(tracks: List<Track>, albums: List<Album>, syncedAt: Long, fullAt: Long, scanKey: String): String =
+        JSONObject().apply {
+            put("v", VERSION)
+            put("syncedAt", syncedAt)
+            put("fullAt", fullAt)
+            put("scanKey", scanKey)
+            put("tracks", tracks.toJsonTracks())
+            put("albums", albums.toJsonAlbums())
+        }.toString()
+
+    internal fun libraryFromJson(text: String): LibrarySync.Snapshot? {
+        val o = JSONObject(text)
+        if (o.optInt("v") != VERSION) return null
+        return LibrarySync.Snapshot(
+            tracks = o.tracks("tracks"),
+            albums = o.albums("albums"),
+            syncedAt = o.optLong("syncedAt"),
+            fullAt = o.optLong("fullAt"),
+            scanKey = o.optString("scanKey")
+        )
+    }
+
     fun delete(context: Context) {
         try { file(context).delete() } catch (e: Exception) { }
+        LibrarySync.delete(context)
         try { File(context.filesDir, PICS_FILE).delete() } catch (e: Exception) { }
     }
 

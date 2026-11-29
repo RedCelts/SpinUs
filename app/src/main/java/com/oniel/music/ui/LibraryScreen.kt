@@ -114,10 +114,9 @@ fun LibraryScreen(
             }
             // Nothing in memory: the copy saved on the phone, if any.
             if (LibraryCache.best() == null) {
-                withContext(Dispatchers.IO) { HomeDiskCache.load(context) }?.let { d ->
-                    if (HomeCache.data == null) HomeCache.restore(d)
-                    albums = d.libraryAlbums
-                    tracks = d.allTracks
+                LibrarySync.loadLocal(context)?.let { lib ->
+                    albums = lib.albums
+                    tracks = lib.tracks
                     loading = false
                 }
             }
@@ -126,13 +125,10 @@ fun LibraryScreen(
                 try {
                     // Their own scope inside the try: a failed request (server
                     // unreachable) is caught here instead of closing the app.
-                    val (newAlbums, newTracks) = coroutineScope {
-                        val a = async { client.getAlbums() }
-                        val t = async { client.getTracks() }
-                        a.await() to t.await()
-                    }
-                    albums = newAlbums
-                    tracks = newTracks
+                    // Only downloads everything when the library changed.
+                    val lib = LibrarySync.sync(client, context)
+                    albums = lib.albums
+                    tracks = lib.tracks
                     LibraryCache.store(albums, tracks)
                 } catch (e: Exception) {
                     // Keep what's shown; tabs still render.

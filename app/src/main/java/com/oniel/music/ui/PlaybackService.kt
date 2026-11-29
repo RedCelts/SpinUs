@@ -525,21 +525,17 @@ class PlaybackService : MediaLibraryService() {
         // hosts use built-in Tailscale like every other request.
         val factory = OkHttpDataSource.Factory(NetClients.http)
         httpFactory = factory
-        // Read the saved login and crossfade length now, so the first
-        // track already carries the auth header and the saved overlap.
-        // Guarded: a slow or corrupt store must never stall the service.
-        runBlocking {
+        // Read the saved login and crossfade length in the background: the
+        // service starts as the app opens, and blocking here (it used to
+        // wait up to 4 s) froze the first screen. The app also sends the
+        // auth header itself as soon as it connects.
+        serviceScope.launch(Dispatchers.IO) {
             val token = withTimeoutOrNull(2000L) {
                 try {
                     AuthStore(this@PlaybackService).load()?.token
                 } catch (e: Exception) {
                     null
                 }
-            }
-            if (!token.isNullOrEmpty()) {
-                factory.setDefaultRequestProperties(
-                    mapOf("Authorization" to "Bearer $token")
-                )
             }
             val seconds = withTimeoutOrNull(2000L) {
                 try {
@@ -548,7 +544,12 @@ class PlaybackService : MediaLibraryService() {
                     null
                 }
             }
-            if (seconds != null) crossfadeSeconds = seconds
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                if (!token.isNullOrEmpty()) {
+                    factory.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
+                }
+                if (seconds != null) crossfadeSeconds = seconds
+            }
         }
         val first = buildPlayer()
         first.addListener(activeListener)

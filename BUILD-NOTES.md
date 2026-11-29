@@ -843,3 +843,21 @@ families by time of day. Tracks now carry `genres` + `year`
   after updating.
 - Tests: `server/tests` (end-to-end against a real ffmpeg-made library, plus
   a contract test that every `/api` path in SpinUsClient.kt exists).
+
+## v2.5.4 — Instant open: saved Home, light library sync, nothing blocking (2026-11-29)
+- `HomeDiskCache` v2: the saved Home is now just the finished shelves +
+  You might enjoy + stations + Made for you (small file) → drawn on the
+  first frames. The library itself moved to `LibrarySync`
+  (files/library.json), loaded next.
+- `LibrarySync`: the library copy on the phone. Each sync asks
+  `/api/library/status` first; a full download happens only when the scan
+  counts changed, a newer scan read files, there's no copy, or a day has
+  passed. Otherwise just play data is refreshed — recently played songs
+  (300), recently played albums (150) and likes — and merged in. One sync
+  at a time, reused for 60 s. Home, Library and Android Auto share it.
+  No server change needed.
+- `PlaybackService.onCreate` no longer `runBlocking`s (up to 4 s) on the
+  main thread to read the login / crossfade; it loads them in the
+  background (the app also sends the auth header on connect).
+- Off the main thread too: You might enjoy, the genre "In library" index,
+  listening-stats building.
