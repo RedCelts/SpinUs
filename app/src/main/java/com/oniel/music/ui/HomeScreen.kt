@@ -206,7 +206,7 @@ fun HomeScreen(
         val libTracks = allTracks
         val libAlbums = libraryAlbums
         // Everything below is heavy: none of it on the main thread.
-        val (ctx, newPicks) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val (ctx, newPicks, profile) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val plays = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { player.playLogEntries() }
             val profile = com.oniel.music.data.Taste.build(plays, libTracks, nowMs)
             val signals = try { player.signalSnapshot() } catch (e: Exception) { com.oniel.music.data.SignalSnapshot.EMPTY }
@@ -218,7 +218,7 @@ fun HomeScreen(
             } catch (e: Exception) {
                 emptyList()
             }
-            ruleCtx to found
+            Triple(ruleCtx, found, profile)
         }
         picks = newPicks
         HomeCache.picks = picks
