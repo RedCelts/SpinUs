@@ -755,12 +755,16 @@ class PlaybackService : MediaLibraryService() {
         meters[incoming]?.requestTrackReset()
         // Skip the incoming track's leading silence while it fades in
         // (switched off again when the fade ends).
-        incoming.skipSilenceEnabled = true
         incoming.repeatMode = main.repeatMode
-        // "Start at vocals": the next song fades in already at the singing.
-        val startMs = if (com.oniel.music.data.VocalStart.isEnabled(this)) {
-            com.oniel.music.data.VocalStart.startFor(items[nextIndex].mediaId) ?: 0L
-        } else 0L
+        // "Start at vocals": begin the next song exactly one fade-length
+        // before its first sung line, so the singing lands right as the
+        // crossfade finishes (the full switch).
+        val vocalMs = if (com.oniel.music.data.VocalStart.isEnabled(this)) {
+            com.oniel.music.data.VocalStart.startFor(items[nextIndex].mediaId)
+        } else null
+        val startMs = if (vocalMs != null) (vocalMs - crossfadeMs).coerceAtLeast(0L) else 0L
+        // Skipping silence would shift the timing, so only use it without a vocal start.
+        incoming.skipSilenceEnabled = vocalMs == null
         incoming.setMediaItems(items, nextIndex, startMs)
         incoming.shuffleModeEnabled = main.shuffleModeEnabled
         incoming.prepare()
