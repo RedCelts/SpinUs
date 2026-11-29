@@ -467,7 +467,7 @@ fun PlayerScreen(
                 @OptIn(ExperimentalMaterial3Api::class)
                 FilterChip(
                     selected = player.startAtVocals,
-                    onClick = { player.setStartAtVocals(!player.startAtVocals) },
+                    onClick = { player.changeStartAtVocals(!player.startAtVocals) },
                     label = { Text("\uD83C\uDFA4  Start at vocals") }
                 )
             }

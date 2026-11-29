@@ -321,7 +321,7 @@ class PlayerController(application: Application) : AndroidViewModel(application)
     var startAtVocals by mutableStateOf(com.oniel.music.data.VocalStart.isEnabled(application))
         private set
 
-    fun setStartAtVocals(on: Boolean) {
+    fun changeStartAtVocals(on: Boolean) {
         startAtVocals = on
         com.oniel.music.data.VocalStart.setEnabled(getApplication<Application>(), on)
         if (on) prefetchVocalStarts()
