@@ -193,6 +193,7 @@ class SpinUs:
         r.add_get("/api/images/{id}", self.image)
 
         r.add_get("/api/admin/meta", self.meta_search)
+        r.add_get("/api/admin/meta/suggest", self.meta_suggest)
         r.add_get("/api/admin/meta/{kind}/{id}", self.meta_get)
         r.add_put("/api/admin/meta/{kind}/{id}", self.meta_put)
         r.add_delete("/api/admin/meta/{kind}/{id}", self.meta_reset)
@@ -1128,6 +1129,23 @@ class SpinUs:
         items.sort(key=lambda o: fold(name(o)))
         limit = self.limit(request, 80)
         return json_response({"total": len(items), "items": [self._meta_summary(kind, o) for o in items[:limit]]})
+
+    async def meta_suggest(self, request):
+        """Names already in the library, for type-ahead in the editor."""
+        self.require_admin(request)
+        idx = self.library.index
+        def uniq(names):
+            seen = {}
+            for n in names:
+                if n and fold(n) not in seen:
+                    seen[fold(n)] = n
+            return sorted(seen.values(), key=fold)
+        return json_response({
+            "artists": uniq(a.name for a in idx.artists.values()),
+            "albums": uniq(a.name for a in idx.albums.values()),
+            "genres": uniq([*(g.name for g in idx.genres.values()),
+                            *(g for alb in idx.albums.values() for g in alb.genres)]),
+        })
 
     def _meta_detail(self, kind: str, o) -> dict:
         lib = self.library

@@ -698,3 +698,11 @@ async def test_metadata_editor(client, music):
     await j(client, "/api/users", h, 201, "POST", {"name": "Kid", "password": "pw123456", "temporary": False})
     kh, _ = await login(client, "Kid", "pw123456", "k")
     await j(client, "/api/admin/meta?type=song", kh, 403)
+
+
+async def test_metadata_suggestions(client):
+    h, _ = await login(client)
+    s = await j(client, "/api/admin/meta/suggest", h)
+    assert {"Test Artist", "Guest", "Other Band"} <= set(s["artists"])
+    assert {"First Album", "Second Album"} <= set(s["albums"])
+    assert {"Worship", "Gospel", "Rock"} <= set(s["genres"])
