@@ -70,7 +70,8 @@ fun LibraryScreen(
     initialTab: Int,
     onAlbumClick: (String) -> Unit,
     onTrackPlayed: () -> Unit,
-    onArtistClick: (String) -> Unit = {}
+    onArtistClick: (String) -> Unit = {},
+    onPlaylistClick: (id: String, name: String) -> Unit = { _, _ -> }
 ) {
     val tabs = listOf(
         stringResource(R.string.library_artists),
@@ -187,7 +188,8 @@ fun LibraryScreen(
         // Swipe left / right between the tabs.
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.Top
         ) { page ->
             when (page) {
                 0 -> ArtistsSection(
@@ -198,7 +200,7 @@ fun LibraryScreen(
                     onArtistClick = onArtistClick
                 )
                 1 -> AlbumsSection(albums = albums, client = client, onAlbumClick = onAlbumClick)
-                2 -> PlaylistsSection(playlists = playlists)
+                2 -> PlaylistsSection(playlists = playlists, onPlaylistClick = onPlaylistClick)
                 else -> LikedSection(
                     tracks = liked,
                     player = player,
@@ -373,21 +375,21 @@ private fun SongsSection(
     }
 }
 
-/**
- * Playlists are shown read-only in v1: the data layer has no call to
- * fetch a playlist's tracks (or to add to one), so a playlist cannot be
- * played or opened yet. That is noted in the build report for the data
- * layer to add.
- */
+/** Playlists, top-aligned; tap one to open its songs. */
 @Composable
 private fun PlaylistsSection(
-    playlists: List<Playlist>
+    playlists: List<Playlist>,
+    onPlaylistClick: (id: String, name: String) -> Unit
 ) {
-    LazyColumn(contentPadding = PaddingValues(bottom = bottomChromePadding())) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomChromePadding())
+    ) {
         items(playlists) { playlist ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable { onPlaylistClick(playlist.id, playlist.name) }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

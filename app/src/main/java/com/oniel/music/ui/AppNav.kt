@@ -69,6 +69,9 @@ private object Routes {
     const val ALBUM = "album/{albumId}"
     const val PLAYER = "player"
     const val STATS = "stats"
+    const val PLAYLIST = "playlist?id={id}&name={name}"
+    fun playlist(id: String, name: String) =
+        "playlist?id=${android.net.Uri.encode(id)}&name=${android.net.Uri.encode(name)}"
     const val ARTIST = "artist?id={id}&name={name}"
     const val GENRE = "genre?id={id}&dz={dz}&style={style}&name={name}"
 
@@ -383,7 +386,24 @@ fun OnielMusicApp() {
                                         navController.navigate(Routes.album(albumId))
                                     },
                                     onTrackPlayed = { navController.navigate(Routes.PLAYER) },
-                                    onArtistClick = { name -> openArtist(null, name) }
+                                    onArtistClick = { name -> openArtist(null, name) },
+                                    onPlaylistClick = { id, name -> navController.navigate(Routes.playlist(id, name)) }
+                                )
+                            }
+                            composable(
+                                route = Routes.PLAYLIST,
+                                arguments = listOf(
+                                    navArgument("id") { type = NavType.StringType; defaultValue = "" },
+                                    navArgument("name") { type = NavType.StringType; defaultValue = "" }
+                                )
+                            ) { entry ->
+                                PlaylistScreen(
+                                    playlistId = entry.arguments?.getString("id").orEmpty(),
+                                    playlistName = entry.arguments?.getString("name").orEmpty(),
+                                    client = client,
+                                    player = player,
+                                    onBack = { navController.popBackStack() },
+                                    onTrackPlayed = { navController.navigate(Routes.PLAYER) }
                                 )
                             }
                             composable(Routes.SEARCH) {
