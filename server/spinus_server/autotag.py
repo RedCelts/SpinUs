@@ -38,8 +38,68 @@ MATCH = 0.85  # how alike two names must be to count as the same thing
 MUSIC_WORDS = ("cantante", "músico", "musico", "banda", "grupo musical", "cantautor", "rapero", "compositor",
                "singer", "musician", "band", "rapper", "songwriter", "duo", "group", "worship", "adoración", "ministerio")
 
-DEFAULTS = {"names": True, "details": True, "genres": True, "replaceGenres": False, "bios": True,
+DEFAULTS = {"split": True, "names": True, "details": True, "genres": True, "replaceGenres": False, "bios": True,
             "pictures": True, "replacePictures": False, "bioLanguage": "es", "redo": False}
+
+# "X feat. Y", "X ft. Y", "X con Y", "X featuring Y", "X with Y"
+_FEAT = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|con|with)\s+", re.I)
+_TITLE_FEAT = re.compile(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|con|with)\s+([^\)\]]+)[\)\]]", re.I)
+_TITLE_FEAT_TAIL = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+(.+)$", re.I)
+_LIST = re.compile(r"\s*(?:,|&|/|\+)\s*")
+_LIST_WORDS = re.compile(r"\s+(?:y|x|and|vs\.?)\s+", re.I)
+
+
+def _dedupe(names):
+    out, seen = [], set()
+    for n in names:
+        n = n.strip(" .")
+        if n and fold(n) not in seen:
+            seen.add(fold(n))
+            out.append(n)
+    return out
+
+
+def _split_list(text: str, known: set[str], free: bool) -> list[str]:
+    """Split "A & B, C y D". Symbols always split a featured list (free);
+    otherwise a split only counts when every part is an artist we know,
+    so band names like "Simon & Garfunkel" stay whole."""
+    def ok(parts):
+        return len(parts) > 1 and all(fold(p.strip()) in known for p in parts)
+    parts = _LIST.split(text)
+    if not free and not ok(parts):
+        parts = [text]
+    out = []
+    for p in parts:
+        sub = _LIST_WORDS.split(p)
+        out.extend(sub if ok(sub) else [p])
+    return [p.strip() for p in out if p.strip()]
+
+
+def split_credit(name: str, known: set[str]) -> list[str]:
+    """"Barak Feat. Christine D'Clario & Miel San Marcos" ->
+    ["Barak", "Christine D'Clario", "Miel San Marcos"]: main artist first."""
+    feats = [m.group(1) for m in _TITLE_FEAT.finditer(name)]
+    name = _TITLE_FEAT.sub("", name).strip()
+    main, *rest = _FEAT.split(name, maxsplit=1)
+    m = _FEAT.search(name)
+    if rest and m and m.group(0).strip().lower() in ("con", "with") and fold(main.strip()) not in known:
+        main, rest = name, []  # "Arroz con Leche": a name, not a credit
+    out = _split_list(main, known, free=False)
+    for f in rest + feats:
+        out += _split_list(f, known, free=True)
+    return _dedupe(out) or [name]
+
+
+def title_features(title: str) -> tuple[str, list[str]]:
+    """"Song (feat. X & Y)" -> ("Song", ["X & Y"])."""
+    feats = [m.group(1) for m in _TITLE_FEAT.finditer(title)]
+    clean = _TITLE_FEAT.sub("", title).strip()
+    m = _TITLE_FEAT_TAIL.search(clean)
+    if m:
+        feats.append(m.group(1))
+        clean = clean[:m.start()].strip()
+    return (clean or title), feats
+
 
 _TRAILING_BRACKETS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
 
@@ -211,6 +271,27 @@ class AutoTagger:
         self.progress["changes"] = self.changes
         return True
 
+    # ---- several artists on one song (local, no internet)
+
+    def split_pass(self):
+        idx = self.library.index
+        known = {fold(a.name) for a in idx.artists.values()}
+        for t in idx.tracks.values():
+            title, feats = title_features(t.title)
+            artists = []
+            for a in t.artists:
+                artists += split_credit(a, known)
+            for f in feats:
+                artists += _split_list(f, known, free=True)
+            artists = _dedupe(artists)
+            if artists and artists != t.artists:
+                self._set("track", t.id, "artists", artists, t.artists)
+            if feats and title != t.title:
+                self._set("track", t.id, "title", title, t.title)
+            if t.album_artist and (_FEAT.search(t.album_artist) or _TITLE_FEAT.search(t.album_artist)):
+                main = split_credit(t.album_artist, known)[0]
+                self._set("track", t.id, "albumArtist", main, t.album_artist)
+
     # ---- artists
 
     def do_artist(self, art) -> bool:
@@ -367,9 +448,14 @@ class AutoTagger:
         started = time.time()
         matched = missed = failed = 0
         try:
+            if self.options["split"]:
+                self.progress = {"done": 0, "total": 0, "changes": 0, "current": {"kind": "split", "name": "separating artists"}}
+                self.split_pass()
+                if self.changes:
+                    self.rebuild()
             jobs = self.jobs()
             counts = collections.Counter(k for k, _ in jobs)
-            self.progress = {"done": 0, "total": len(jobs), "changes": 0, "matched": 0, "current": None,
+            self.progress = {"done": 0, "total": len(jobs), "changes": self.changes, "matched": 0, "current": None,
                              "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
                              "byKind": {k: {"done": 0, "total": n} for k, n in counts.items()}}
             log.info("auto-fix: %d items", len(jobs))

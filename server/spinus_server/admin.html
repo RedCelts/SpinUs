@@ -108,6 +108,7 @@
       <details id="afOpts" style="margin-bottom:10px">
         <summary style="cursor:pointer;color:var(--dim);font-size:14px">Options</summary>
         <div id="afList" style="display:grid;gap:7px;margin-top:10px">
+          <label class="chk"><input type="checkbox" data-o="split" checked> Separate multiple artists with ";" (main artist first), and move "feat." out of song titles</label>
           <label class="chk"><input type="checkbox" data-o="names" checked> Fix spelling of artist, album and song names</label>
           <label class="chk"><input type="checkbox" data-o="details" checked> Fix years, track &amp; disc numbers, labels</label>
           <label class="chk"><input type="checkbox" data-o="genres" checked> Fill in missing genres</label>
@@ -321,6 +322,7 @@ function afShow(st) {
                                      : "Starting…";
     const kinds = Object.entries(p.byKind || {}).map(([k, v]) => KLABEL[k] + "s " + v.done + "/" + v.total).join(" · ");
     const now = p.paused ? "Paused: " + p.paused.reason
+              : p.current && p.current.kind === "split" ? "Separating artists…"
               : p.current ? KLABEL[p.current.kind] + ": " + p.current.name : "";
     $("afNow").textContent = [now, (p.changes || 0) + ((p.changes === 1) ? " fix" : " fixes"), kinds].filter(Boolean).join(" · ");
   }
@@ -404,7 +406,7 @@ async function openItem(kind, id) {
 function closeEditor() { $("metaEd").hidden = true; $("metaList").hidden = false; metaSearch(); }
 
 const FIELDS = {
-  song: [["title", "Title"], ["artists", "Artists", "list"], ["album", "Album"], ["albumArtist", "Album artist"],
+  song: [["title", "Title"], ["artists", "Artists", "list"], ["album", "Album"], ["albumArtist", "Album artist (main)"],
          ["track", "Track #", "num"], ["disc", "Disc #", "num"], ["year", "Year", "num"], ["genres", "Genres", "list"]],
   album: [["name", "Title"], ["year", "Year", "num"], ["genres", "Genres", "list"], ["label", "Label"], ["review", "About this album", "text"]],
   artist: [["name", "Name"], ["bio", "Biography", "text"]],
@@ -543,7 +545,8 @@ function renderEditor(kind, d) {
     inputs[k] = inp;
     if (SUGGEST[k] && type !== "text") setTimeout(() => attachSuggest(inp, ...SUGGEST[k]), 0);
     const f = el("div", { className: "field" },
-      el("label", {}, el("span", { textContent: label }), el("span", { textContent: type === "list" ? "separate with ;" : "" })), inp);
+      el("label", {}, el("span", { textContent: label }),
+        el("span", { textContent: k === "artists" ? "main artist first · separate with ;" : type === "list" ? "separate with ;" : "" })), inp);
     const orig = d.original ? d.original[k] : undefined;
     if (d.editedFields.includes(k)) {
       const how = (d.autoFields || []).includes(k) ? "Auto-fixed" : "Edited";

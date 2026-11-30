@@ -766,6 +766,10 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
         await asyncio.sleep(0.05)
     tracks = {t["title"]: t for t in (await j(c, "/api/tracks", h))["items"]}
     nl = tracks["No Lyrics Song"]["id"]
+    pl = tracks["Plain Song"]["id"]
+    await j(c, f"/api/admin/meta/song/{pl}", h, method="PUT",
+            body={"fields": {"artists": "Test Artist Feat. Newcomer", "title": "Plain Song (feat. Other Band)"}})
+    server.db.set_edit("track", pl, {**server.db.get_edit("track", pl), "_auto": ["artists", "title"]})  # as if tagged so
     await j(c, f"/api/admin/meta/song/{nl}", h, method="PUT", body={"fields": {"track": 9}})  # by hand: kept
 
     r = await j(c, "/api/admin/autofix", h, 202, "POST", {"bioLanguage": "es"})
@@ -781,6 +785,7 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
     tracks = {t["id"]: t for t in (await j(c, "/api/tracks", h))["items"]}
     by_title = {t["title"]: t for t in tracks.values()}
     assert "Synced Sóng" in by_title and by_title["Plain Song"]["trackNumber"] == 5
+    assert tracks[pl]["artists"] == ["Test Artíst", "Newcomer", "Other Band"]
     assert tracks[nl]["trackNumber"] == 9  # hand edit wins
     assert by_title["Loose Single"]["year"] == 2019  # "(feat. X)" not added
     alb = next(a for a in (await j(c, "/api/albums", h))["items"] if a["name"] == "First Álbum")
@@ -816,3 +821,17 @@ def test_autofix_spelling_rules():
     assert spelling_fix("Mi Album", "Mi Album (Deluxe Edition)") is None  # no edition added
     assert spelling_fix("Barak Feat. Christine D'Clario", "Barak") is None  # different artist credit
     assert spelling_fix("Hosanna", "Grace") is None
+
+
+def test_split_artist_credits():
+    from spinus_server.autotag import split_credit, title_features
+    known = {"barak", "miel san marcos", "redimi2", "alex campos", "marcos witt"}
+    assert split_credit("Barak Feat. Christine D'Clario", known) == ["Barak", "Christine D'Clario"]
+    assert split_credit("Barak ft. Christine D'Clario & Lowsan", known) == ["Barak", "Christine D'Clario", "Lowsan"]
+    assert split_credit("Barak & Miel San Marcos", known) == ["Barak", "Miel San Marcos"]
+    assert split_credit("Redimi2 y Alex Campos", known) == ["Redimi2", "Alex Campos"]
+    assert split_credit("Simon & Garfunkel", known) == ["Simon & Garfunkel"]  # unknown parts: a band name
+    assert split_credit("Arroz con Leche", known) == ["Arroz con Leche"]
+    assert split_credit("Marcos Witt con Alex Campos", known) == ["Marcos Witt", "Alex Campos"]
+    assert title_features("Canción (feat. Redimi2)") == ("Canción", ["Redimi2"])
+    assert title_features("Song (Live)") == ("Song (Live)", [])
