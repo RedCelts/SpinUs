@@ -87,6 +87,13 @@ CREATE TABLE IF NOT EXISTS listening_days (
   day TEXT NOT NULL,                 -- YYYY-MM-DD (UTC)
   PRIMARY KEY (user_id, day)
 );
+CREATE TABLE IF NOT EXISTS edits (
+  kind TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated REAL NOT NULL,
+  PRIMARY KEY (kind, item_id)
+);
 CREATE TABLE IF NOT EXISTS scan_cache (
   rel_path TEXT PRIMARY KEY,
   mtime_ns INTEGER NOT NULL,
@@ -430,3 +437,18 @@ class Database:
             except Exception:
                 self.conn.execute("ROLLBACK")
                 raise
+
+    # ---- metadata edits (made on the web page; layered over the file tags)
+
+    def edits(self) -> dict[tuple[str, str], dict]:
+        return {(r["kind"], r["item_id"]): json.loads(r["data"]) for r in self.q("SELECT * FROM edits")}
+
+    def get_edit(self, kind: str, item_id: str) -> dict:
+        rows = self.q("SELECT data FROM edits WHERE kind=? AND item_id=?", (kind, item_id))
+        return json.loads(rows[0]["data"]) if rows else {}
+
+    def set_edit(self, kind: str, item_id: str, data: dict):
+        if data:
+            self.x("INSERT OR REPLACE INTO edits VALUES (?,?,?,?)", (kind, item_id, json.dumps(data), time.time()))
+        else:
+            self.x("DELETE FROM edits WHERE kind=? AND item_id=?", (kind, item_id))

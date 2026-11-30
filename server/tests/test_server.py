@@ -629,3 +629,72 @@ def test_fetch_rides_out_network_trouble(tmp_path):
     assert len(misses) == res["notFound"]
     # Next pass retries exactly the failed ones.
     assert len(f.todo()) == res["errors"]
+
+
+async def test_metadata_editor(client, music):
+    h, _ = await login(client)  # first account = admin
+    tok = h["Authorization"][7:]
+    songs = (await j(client, "/api/admin/meta?type=song&q=synced", h))["items"]
+    assert [s["name"] for s in songs] == ["Synced Song"]
+    sid = songs[0]["id"]
+    d = await j(client, f"/api/admin/meta/song/{sid}", h)
+    assert d["fields"]["title"] == "Synced Song" and d["lyricsSource"].startswith("file")
+    assert d["canUploadPicture"] is False  # album song: uses the album cover
+    album_id, artist_id = d["albumId"], (await j(client, "/api/tracks", h))["items"][0]["albumArtistId"]
+
+    # Song fields
+    d = await j(client, f"/api/admin/meta/song/{sid}", h, method="PUT",
+                body={"fields": {"title": "Renamed Song", "genres": "Worship; Live", "track": "7", "year": ""}})
+    assert d["fields"]["title"] == "Renamed Song" and d["fields"]["genres"] == ["Worship", "Live"]
+    assert d["fields"]["track"] == 7 and set(d["editedFields"]) >= {"title", "genres", "track", "year"}
+    t = next(t for t in (await j(client, "/api/tracks", h))["items"] if t["id"] == sid)
+    assert t["title"] == "Renamed Song" and t["trackNumber"] == 7
+    # Same as the file = no edit kept.
+    d = await j(client, f"/api/admin/meta/song/{sid}", h, method="PUT", body={"fields": {"title": "Synced Song"}})
+    assert "title" not in d["editedFields"]
+
+    # Lyrics: upload wins, clearing goes back to the .lrc next to the song.
+    d = await j(client, f"/api/admin/meta/song/{sid}/lyrics", h, method="PUT", body={"text": "[00:01.00]Mine"})
+    assert d["customLyrics"] and (await j(client, f"/api/lyrics/{sid}", h))["lines"][0]["text"] == "Mine"
+    nl = next(t for t in (await j(client, "/api/tracks", h))["items"] if t["title"] == "No Lyrics Song")
+    await j(client, f"/api/admin/meta/song/{nl['id']}/lyrics", h, method="PUT", body={"text": "Hello"})
+    nl = next(t for t in (await j(client, "/api/tracks", h))["items"] if t["id"] == nl["id"])
+    assert nl["hasLyrics"]
+    await j(client, f"/api/admin/meta/song/{sid}/lyrics", h, method="PUT", body={"text": ""})
+    assert (await j(client, f"/api/lyrics/{sid}", h))["lines"][0]["text"] == "Line one"
+
+    # Album: rename keeps the id (favorites stay), cover upload changes the tag.
+    await j(client, f"/api/favorites/{album_id}", h, 204, "PUT")
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 3000), (1, 2, 3)).save(buf, "PNG")
+    before = (await j(client, f"/api/admin/meta/album/{album_id}", h))["imageTag"]
+    r = await client.put(f"/api/admin/meta/album/{album_id}/picture", headers={**h, "Content-Type": "image/png"}, data=buf.getvalue())
+    assert r.status == 200, await r.text()
+    d = await r.json()
+    assert d["customPicture"] and d["imageTag"] != before
+    d = await j(client, f"/api/admin/meta/album/{album_id}", h, method="PUT",
+                body={"fields": {"name": "Primer Álbum", "year": 1999, "review": "Great record."}})
+    alb = next(a for a in (await j(client, "/api/albums", h))["items"] if a["id"] == album_id)
+    assert alb["name"] == "Primer Álbum" and alb["year"] == 1999 and alb["userData"]["isFavorite"]
+    assert (await j(client, f"/api/items/{album_id}", h))["overview"] == "Great record."
+    r = await client.get(f"/api/images/{album_id}?w=2000&token={tok}")
+    assert Image.open(io.BytesIO(await r.read())).getpixel((5, 5))[0] < 10
+    assert (await j(client, "/api/admin/meta?type=album&q=primer", h))["total"] == 1
+    assert (await client.put(f"/api/admin/meta/album/{album_id}/picture", headers=h, data=b"nope")).status == 400
+
+    # Artist rename shows on songs and albums; reset puts everything back.
+    d = await j(client, f"/api/admin/meta/artist/{artist_id}", h, method="PUT", body={"fields": {"name": "New Name", "bio": "Bio!"}})
+    assert d["name"] == "New Name"
+    assert all("New Name" in t["artists"] for t in (await j(client, "/api/tracks", h))["items"] if t["albumArtistId"] == artist_id)
+    assert (await j(client, "/api/artists/by-name?name=New%20Name", h))["id"] == artist_id
+    await j(client, f"/api/admin/meta/artist/{artist_id}", h, method="DELETE")
+    await j(client, f"/api/admin/meta/album/{album_id}", h, method="DELETE")
+    d = await j(client, f"/api/admin/meta/album/{album_id}", h)
+    assert d["name"] == "First Album" and not d["customPicture"] and not d["edited"]
+    await j(client, f"/api/admin/meta/song/{sid}", h, method="DELETE")
+
+    # Admins only.
+    await j(client, "/api/users", h, 201, "POST", {"name": "Kid", "password": "pw123456", "temporary": False})
+    kh, _ = await login(client, "Kid", "pw123456", "k")
+    await j(client, "/api/admin/meta?type=song", kh, 403)

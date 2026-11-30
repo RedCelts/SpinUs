@@ -38,6 +38,8 @@ ARTIST_IMAGE_NAMES = ("artist", "folder", "poster", "thumb")
 BACKDROP_NAMES = ("fanart", "backdrop", "background")
 
 SCAN_CACHE_VERSION = 2
+# Song fields the web editor can change (layered over the file's tags).
+TRACK_FIELDS = ("title", "artists", "albumArtist", "album", "track", "disc", "genres", "year")
 
 
 def make_id(kind: str, value: str) -> str:
@@ -319,6 +321,7 @@ class Album:
     cover_track: Path | None = None
     image_tag: str | None = None
     folded: str = ""
+    original: dict = field(default_factory=dict)  # values from the file tags, before edits
 
 
 @dataclass
@@ -332,6 +335,7 @@ class Artist:
     backdrop_files: list[Path] = field(default_factory=list)
     image_tag: str | None = None
     folded: str = ""
+    original: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -390,11 +394,15 @@ def _iso(ts: float) -> str:
 
 
 class Library:
-    def __init__(self, root: Path, db, fetched_dir: Path | None = None):
+    def __init__(self, root: Path, db, fetched_dir: Path | None = None, custom_dir: Path | None = None):
         self.root = Path(root)
         self.db = db
         # Artwork / lyrics downloaded by artwork.ArtworkFetcher.
         self.fetched_dir = fetched_dir
+        # Pictures and lyrics uploaded on the web page (win over everything).
+        self.custom_dir = custom_dir
+        self._seen: dict = {}
+        self.edits: dict = {}
         self.index = Index()
         self._lock = threading.Lock()
         self.scanning = False
@@ -445,6 +453,7 @@ class Library:
                 self.last_scan = {"status": "empty", "finishedAt": _iso(time.time())}
                 return self.last_scan
             self.db.save_scan(new_rows, keep=set(seen))
+            self._seen = seen
             self.index = self._build(seen)
             self.last_scan = {
                 "status": "ok", "tracks": len(self.index.tracks), "albums": len(self.index.albums),
@@ -458,8 +467,26 @@ class Library:
             self.scanning = False
             self._lock.release()
 
+    def rebuild(self):
+        """Re-apply edits / uploads without touching the music files."""
+        with self._lock:
+            if self._seen:
+                self.index = self._build(self._seen)
+
+    def custom_path(self, kind: str, item_id: str) -> Path | None:
+        """kind: album | artist | backdrop | track (pictures) or lyrics."""
+        if self.custom_dir is None:
+            return None
+        return self.custom_dir / f"{kind}-{item_id}.{'lrc' if kind == 'lyrics' else 'jpg'}"
+
+    def custom_file(self, kind: str, item_id: str) -> Path | None:
+        p = self.custom_path(kind, item_id)
+        return p if p is not None and p.is_file() else None
+
     def _build(self, seen: dict) -> Index:
         idx = Index()
+        edits = self.db.edits()
+        self.edits = edits
 
         def artist(name: str) -> Artist:
             key = fold(name)
@@ -471,6 +498,11 @@ class Library:
             return idx.artists[aid]
 
         for rel, (path, m, first_seen) in seen.items():
+            te = edits.get(("track", make_id("track", rel)))
+            if te:
+                m = {**m, **{k: v for k, v in te.items() if k in TRACK_FIELDS}}
+                if "year" in te:
+                    m["date"] = str(te["year"]) if te["year"] else None
             artists = m["artists"] or ([m["albumArtist"]] if m["albumArtist"] else ["Unknown Artist"])
             album_artist = m["albumArtist"] or artists[0]
             artist_objs = [artist(a) for a in artists]
@@ -497,7 +529,8 @@ class Library:
                     alb.cover_track = path
                 if album_id not in aa.album_ids:
                     aa.album_ids.append(album_id)
-            has_lyrics = bool(m.get("lyrics")) or path.with_suffix(".lrc").exists() or path.with_suffix(".txt").exists()
+            has_lyrics = (bool(m.get("lyrics")) or path.with_suffix(".lrc").exists() or path.with_suffix(".txt").exists()
+                          or self.custom_file("lyrics", tid) is not None)
             t = Track(
                 id=tid, path=path, title=m["title"], artists=artists,
                 artist_ids=[a.id for a in artist_objs], album=m["album"], album_id=album_id,
@@ -508,7 +541,9 @@ class Library:
                 has_lyrics=has_lyrics,
                 folded=" ".join(fold(x) for x in [m["title"], *artists, m["album"] or ""]),
             )
-            if album_id is None and m.get("embeddedArt"):
+            if c := self.custom_file("track", tid):
+                t.image_tag = file_tag(c)
+            elif album_id is None and m.get("embeddedArt"):
                 t.image_tag = file_tag(path)
             idx.tracks[tid] = t
             for a in artist_objs:
@@ -553,7 +588,52 @@ class Library:
                     art.image_file = _find_image(folder, ARTIST_IMAGE_NAMES)
                     art.backdrop_files = _find_all(folder, BACKDROP_NAMES)
             art.image_tag = file_tag(art.image_file) if art.image_file else None
+        self._apply_edits(idx, edits)
         return idx
+
+    def _apply_edits(self, idx: Index, edits: dict):
+        """Album / artist edits and uploaded pictures. Ids stay as they were,
+        so favorites, playlists and play counts follow a renamed item."""
+        for alb in idx.albums.values():
+            alb.original = {"name": alb.name, "year": alb.year, "genres": list(alb.genres), "label": alb.label}
+            e = edits.get(("album", alb.id)) or {}
+            if e.get("name"):
+                alb.name = e["name"]
+                for tid in alb.track_ids:
+                    idx.tracks[tid].album = alb.name
+            if "year" in e:
+                alb.year = e["year"] or None
+                alb.date = str(alb.year) if alb.year else None
+                for tid in alb.track_ids:
+                    t = idx.tracks[tid]
+                    t.year, t.date = alb.year, alb.date
+            if "genres" in e:
+                alb.genres = list(e["genres"])
+            if "label" in e:
+                alb.label = e["label"] or None
+            if c := self.custom_file("album", alb.id):
+                alb.image_tag = file_tag(c)
+        for art in idx.artists.values():
+            art.original = {"name": art.name}
+            e = edits.get(("artist", art.id)) or {}
+            if e.get("name") and e["name"] != art.name:
+                art.name = e["name"]
+                art.folded = fold(art.name)
+                idx.artist_by_name.setdefault(art.folded, art.id)
+            if c := self.custom_file("artist", art.id):
+                art.image_tag = file_tag(c)
+            if c := self.custom_file("backdrop", art.id):
+                art.backdrop_files = [c, *art.backdrop_files]
+        # Carry renamed artists into the songs and albums that show them.
+        for t in idx.tracks.values():
+            t.artists = [idx.artists[a].name if a in idx.artists else n for a, n in zip(t.artist_ids, t.artists)]
+            if t.album_artist_id in idx.artists:
+                t.album_artist = idx.artists[t.album_artist_id].name
+            t.folded = " ".join(fold(x) for x in [t.title, *t.artists, t.album or ""])
+        for alb in idx.albums.values():
+            if alb.artist_id in idx.artists:
+                alb.artist = idx.artists[alb.artist_id].name
+            alb.folded = fold(alb.name)
 
     # ---- reads used by the API
 
@@ -575,7 +655,33 @@ class Library:
                 return html.unescape(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m.group(1), flags=re.S)).strip()
         return None
 
+    def lyrics_text_for(self, track: Track) -> tuple[str | None, str | None]:
+        """(raw lyrics text, where it came from) for the editor."""
+        def read(p):
+            try:
+                return p.read_text("utf-8", errors="replace")
+            except OSError:
+                return None
+        if (c := self.custom_file("lyrics", track.id)) and (text := read(c)):
+            return text, "uploaded"
+        for ext in (".lrc", ".txt"):
+            p = track.path.with_suffix(ext)
+            if p.is_file() and (text := read(p)):
+                return text, "file " + p.name
+        meta = self.db.cached_meta(track.path.relative_to(self.root).as_posix())
+        if meta and meta.get("lyrics"):
+            return meta["lyrics"], "embedded in the song"
+        if self.fetched_dir is not None:
+            p = self.fetched_dir / f"lyrics-{track.id}.lrc"
+            if p.is_file() and (text := read(p)):
+                return text, "downloaded"
+        return None, None
+
     def lyrics_for(self, track: Track) -> list[dict] | None:
+        if c := self.custom_file("lyrics", track.id):
+            lines = parse_lyrics(c.read_text("utf-8", errors="replace"))
+            if lines:
+                return lines
         for ext in (".lrc", ".txt"):
             p = track.path.with_suffix(ext)
             if p.is_file():

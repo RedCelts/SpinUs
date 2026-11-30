@@ -25,7 +25,7 @@ from . import __version__
 from .db import Database
 from . import levels
 from .artwork import ArtworkFetcher
-from .library import Library, embedded_picture, file_tag, fold
+from .library import Library, TRACK_FIELDS, embedded_picture, file_tag, fold
 
 log = logging.getLogger("spinus")
 
@@ -123,7 +123,7 @@ class SpinUs:
         self.config = config
         self.db = Database(config.data / "spinus.db")
         self.fetched = config.data / "fetched"
-        self.library = Library(config.music, self.db, fetched_dir=self.fetched)
+        self.library = Library(config.music, self.db, fetched_dir=self.fetched, custom_dir=config.data / "custom")
         self.fetcher = ArtworkFetcher(self.library, self.fetched,
                                       artwork=config.fetch_artwork, lyrics=config.fetch_lyrics)
         self.presence = Presence()
@@ -138,7 +138,7 @@ class SpinUs:
 
     def make_app(self) -> web.Application:
         app = web.Application(middlewares=[self.gzip_middleware, self.auth_middleware],
-                              client_max_size=8 * 1024 * 1024)
+                              client_max_size=40 * 1024 * 1024)  # photo uploads
         r = app.router
         r.add_get("/", self.admin_page)
         r.add_get("/api/info", self.info)
@@ -192,6 +192,13 @@ class SpinUs:
         r.add_get("/api/stream/{id}", self.stream)
         r.add_get("/api/images/{id}", self.image)
 
+        r.add_get("/api/admin/meta", self.meta_search)
+        r.add_get("/api/admin/meta/{kind}/{id}", self.meta_get)
+        r.add_put("/api/admin/meta/{kind}/{id}", self.meta_put)
+        r.add_delete("/api/admin/meta/{kind}/{id}", self.meta_reset)
+        r.add_put("/api/admin/meta/{kind}/{id}/picture", self.meta_picture_put)
+        r.add_delete("/api/admin/meta/{kind}/{id}/picture", self.meta_picture_delete)
+        r.add_put("/api/admin/meta/{kind}/{id}/lyrics", self.meta_lyrics_put)
         r.add_get("/api/socket", self.socket)
         r.add_get("/api/sessions", self.sessions)
         r.add_get("/api/sessions/self", self.own_session)
@@ -728,7 +735,8 @@ class SpinUs:
         favs, _ = self.user_data(request)
         if alb := idx.albums.get(item_id):
             art = idx.artists.get(alb.artist_id) if alb.artist_id else None
-            overview = self.library.nfo_text(alb.folder, "album.nfo", ("review", "plot", "outline", "biography"))
+            overview = (self.library.edits.get(("album", alb.id), {}).get("review")
+                        or self.library.nfo_text(alb.folder, "album.nfo", ("review", "plot", "outline", "biography")))
             parent_backdrops = [file_tag(p) for p in art.backdrop_files] if art else []
             return {
                 "id": alb.id, "name": alb.name, "type": "MusicAlbum", "overview": overview,
@@ -741,7 +749,8 @@ class SpinUs:
             }
         if art := idx.artists.get(item_id):
             genres = collections.Counter(g for t in art.track_ids for g in idx.tracks[t].genres)
-            overview = self.library.nfo_text(art.folder, "artist.nfo", ("biography", "plot", "outline"))
+            overview = (self.library.edits.get(("artist", art.id), {}).get("bio")
+                        or self.library.nfo_text(art.folder, "artist.nfo", ("biography", "plot", "outline")))
             return {
                 "id": art.id, "name": art.name, "type": "MusicArtist", "overview": overview,
                 "genres": [g for g, _ in genres.most_common(5)], "studios": [], "year": None,
@@ -1005,6 +1014,8 @@ class SpinUs:
             if t.album_id:
                 item_id = t.album_id
             elif kind == "primary":
+                if c := self.library.custom_file("track", t.id):
+                    return c, file_tag(c)
                 data = embedded_picture(t.path)
                 return (data, file_tag(t.path)) if data else self._fetched("track", t.id)
             else:
@@ -1013,6 +1024,8 @@ class SpinUs:
             if kind == "backdrop":
                 art = idx.artists.get(alb.artist_id) if alb.artist_id else None
                 return self._image_source(art.id, kind, index) if art else (None, None)
+            if c := self.library.custom_file("album", alb.id):
+                return c, file_tag(c)
             if alb.cover_file:
                 return alb.cover_file, file_tag(alb.cover_file)
             if alb.cover_track:
@@ -1026,6 +1039,8 @@ class SpinUs:
                     p = art.backdrop_files[index]
                     return p, file_tag(p)
                 return None, None
+            if c := self.library.custom_file("artist", art.id):
+                return c, file_tag(c)
             if art.image_file:
                 return art.image_file, art.image_tag
             return self._fetched("artist", art.id)
@@ -1051,6 +1066,238 @@ class SpinUs:
             log.info("bad image for %s: %s", item_id, e)
             return None
         return out
+
+    # ---- metadata editor (web page, admins only)
+    #
+    # Edits live in the database and uploads in <data>/custom, layered over
+    # the file tags at every scan. The music folder is never written to
+    # (it's mounted read-only), and ids don't change, so favorites,
+    # playlists and play counts stay attached.
+
+    KINDS = {"song": "track", "album": "album", "artist": "artist"}
+
+    def _meta_obj(self, request):
+        self.require_admin(request)
+        kind, item_id = request.match_info["kind"], request.match_info["id"]
+        idx = self.library.index
+        table = {"song": idx.tracks, "album": idx.albums, "artist": idx.artists}.get(kind)
+        if table is None:
+            raise web.HTTPBadRequest(text=json.dumps({"error": "unknown kind"}), content_type="application/json")
+        obj = table.get(item_id)
+        if obj is None:
+            raise web.HTTPNotFound(text=json.dumps({"error": "not found"}), content_type="application/json")
+        return kind, obj
+
+    def _edited(self, kind: str, item_id: str) -> bool:
+        lib = self.library
+        if (self.KINDS[kind], item_id) in lib.edits:
+            return True
+        files = {"song": ("track", "lyrics"), "album": ("album",), "artist": ("artist", "backdrop")}[kind]
+        return any(lib.custom_file(f, item_id) for f in files)
+
+    def _meta_summary(self, kind: str, o) -> dict:
+        idx = self.library.index
+        if kind == "song":
+            alb = idx.albums.get(o.album_id) if o.album_id else None
+            return {"id": o.id, "name": o.title, "subtitle": " · ".join(x for x in [", ".join(o.artists), o.album] if x),
+                    "imageId": o.album_id or o.id, "imageTag": alb.image_tag if alb else o.image_tag,
+                    "edited": self._edited(kind, o.id)}
+        if kind == "album":
+            return {"id": o.id, "name": o.name, "subtitle": " · ".join(str(x) for x in [o.artist, o.year] if x),
+                    "imageId": o.id, "imageTag": o.image_tag, "edited": self._edited(kind, o.id)}
+        return {"id": o.id, "name": o.name,
+                "subtitle": f"{len(o.album_ids)} albums · {len(o.track_ids)} songs",
+                "imageId": o.id, "imageTag": o.image_tag, "edited": self._edited(kind, o.id)}
+
+    async def meta_search(self, request):
+        self.require_admin(request)
+        kind = request.query.get("type", "song")
+        idx = self.library.index
+        table = {"song": idx.tracks, "album": idx.albums, "artist": idx.artists}.get(kind)
+        if table is None:
+            raise web.HTTPBadRequest()
+        words = fold(request.query.get("q", "")).split()
+        if kind == "album":
+            hay = lambda o: o.folded + " " + fold(o.artist)
+        else:
+            hay = lambda o: o.folded
+        items = [o for o in table.values() if all(w in hay(o) for w in words)]
+        if request.query.get("edited") == "1":
+            items = [o for o in items if self._edited(kind, o.id)]
+        name = (lambda o: o.title) if kind == "song" else (lambda o: o.name)
+        items.sort(key=lambda o: fold(name(o)))
+        limit = self.limit(request, 80)
+        return json_response({"total": len(items), "items": [self._meta_summary(kind, o) for o in items[:limit]]})
+
+    def _meta_detail(self, kind: str, o) -> dict:
+        lib = self.library
+        e = lib.edits.get((self.KINDS[kind], o.id), {})
+        out = self._meta_summary(kind, o)
+        if kind == "song":
+            meta = self.db.cached_meta(o.path.relative_to(lib.root).as_posix()) or {}
+            text, source = lib.lyrics_text_for(o)
+            out.update({
+                "fields": {"title": o.title, "artists": o.artists, "albumArtist": o.album_artist, "album": o.album,
+                           "track": o.track, "disc": o.disc, "genres": o.genres, "year": o.year},
+                "original": {k: meta.get(k) for k in TRACK_FIELDS},
+                "editedFields": sorted(e),
+                "file": o.path.relative_to(lib.root).as_posix(), "albumId": o.album_id,
+                "lyrics": text, "lyricsSource": source,
+                "customLyrics": lib.custom_file("lyrics", o.id) is not None,
+                "customPicture": lib.custom_file("track", o.id) is not None,
+                "canUploadPicture": o.album_id is None,
+            })
+        elif kind == "album":
+            review = lib.nfo_text(o.folder, "album.nfo", ("review", "plot", "outline", "biography"))
+            out.update({
+                "fields": {"name": o.name, "year": o.year, "genres": o.genres, "label": o.label,
+                           "review": e.get("review") or review},
+                "original": {**o.original, "review": review}, "editedFields": sorted(e),
+                "artist": o.artist, "artistId": o.artist_id, "trackCount": len(o.track_ids),
+                "customPicture": lib.custom_file("album", o.id) is not None,
+                "canUploadPicture": True,
+            })
+        else:
+            bio = lib.nfo_text(o.folder, "artist.nfo", ("biography", "plot", "outline"))
+            out.update({
+                "fields": {"name": o.name, "bio": e.get("bio") or bio},
+                "original": {**o.original, "bio": bio}, "editedFields": sorted(e),
+                "customPicture": lib.custom_file("artist", o.id) is not None,
+                "customBackdrop": lib.custom_file("backdrop", o.id) is not None,
+                "backdropTag": file_tag(o.backdrop_files[0]) if o.backdrop_files else None,
+                "canUploadPicture": True,
+            })
+        return out
+
+    async def _rebuild(self):
+        def run():
+            self.library.rebuild()
+            self.fetcher.apply_existing()
+        await asyncio.get_running_loop().run_in_executor(None, run)
+
+    def _reload(self, kind: str, item_id: str) -> dict:
+        idx = self.library.index
+        o = {"song": idx.tracks, "album": idx.albums, "artist": idx.artists}[kind].get(item_id)
+        return self._meta_detail(kind, o) if o else {"id": item_id, "gone": True}
+
+    async def meta_get(self, request):
+        kind, o = self._meta_obj(request)
+        return json_response(self._meta_detail(kind, o))
+
+    @staticmethod
+    def _clean(field: str, v):
+        """Normalize one field from the web form. None / "" = not set."""
+        if field in ("artists", "genres"):
+            if isinstance(v, str):
+                v = v.split(";")
+            out = []
+            for x in v or []:
+                x = str(x).strip()
+                if x and x not in out:
+                    out.append(x)
+            return out
+        if field in ("track", "disc", "year"):
+            if v in (None, ""):
+                return None
+            try:
+                n = int(str(v).strip())
+            except ValueError:
+                raise web.HTTPBadRequest(text=json.dumps({"error": f"{field} must be a number"}),
+                                         content_type="application/json")
+            return n or None
+        v = str(v).strip() if v is not None else ""
+        return v or None
+
+    async def meta_put(self, request):
+        kind, o = self._meta_obj(request)
+        body = await request.json()
+        fields = body.get("fields", body)
+        detail = self._meta_detail(kind, o)
+        allowed = {"song": TRACK_FIELDS, "album": ("name", "year", "genres", "label", "review"),
+                   "artist": ("name", "bio")}[kind]
+        ekind = self.KINDS[kind]
+        e = dict(self.db.get_edit(ekind, o.id))
+        for f in allowed:
+            if f not in fields:
+                continue
+            v = self._clean(f, fields[f])
+            orig = self._clean(f, detail["original"].get(f))
+            required = f in ("title", "name") or (f == "artists")
+            if v == orig or (required and not v):
+                e.pop(f, None)  # back to what the file says
+            else:
+                e[f] = v
+        self.db.set_edit(ekind, o.id, e)
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
+
+    async def meta_reset(self, request):
+        kind, o = self._meta_obj(request)
+        self.db.set_edit(self.KINDS[kind], o.id, {})
+        files = {"song": ("track", "lyrics"), "album": ("album",), "artist": ("artist", "backdrop")}[kind]
+        for f in files:
+            if c := self.library.custom_file(f, o.id):
+                c.unlink(missing_ok=True)
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
+
+    def _picture_kind(self, request, kind: str, o) -> str:
+        slot = request.query.get("slot", "primary")
+        if slot == "backdrop":
+            if kind != "artist":
+                raise web.HTTPBadRequest(text=json.dumps({"error": "only artists have a backdrop"}),
+                                         content_type="application/json")
+            return "backdrop"
+        if kind == "song" and o.album_id:
+            raise web.HTTPBadRequest(text=json.dumps({"error": "This song uses its album's cover. Change it on the album."}),
+                                     content_type="application/json")
+        return self.KINDS[kind]
+
+    async def meta_picture_put(self, request):
+        kind, o = self._meta_obj(request)
+        pkind = self._picture_kind(request, kind, o)
+        data = await request.read()
+        out = self.library.custom_path(pkind, o.id)
+
+        def save():
+            from PIL import Image, ImageOps
+            img = Image.open(io.BytesIO(data))
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            limit = 2560 if pkind == "backdrop" else 2000
+            if max(img.size) > limit:
+                img.thumbnail((limit, limit), Image.LANCZOS)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(".tmp")
+            img.save(tmp, "JPEG", quality=90, optimize=True)
+            tmp.replace(out)
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, save)
+        except Exception as ex:
+            log.info("bad upload for %s: %s", o.id, ex)
+            return json_response({"error": "That file isn't a picture SpinUs can read (use JPG, PNG or WebP)."}, status=400)
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
+
+    async def meta_picture_delete(self, request):
+        kind, o = self._meta_obj(request)
+        if c := self.library.custom_file(self._picture_kind(request, kind, o), o.id):
+            c.unlink(missing_ok=True)
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
+
+    async def meta_lyrics_put(self, request):
+        kind, o = self._meta_obj(request)
+        if kind != "song":
+            raise web.HTTPBadRequest()
+        text = str((await request.json()).get("text") or "").replace("\r\n", "\n").strip()
+        p = self.library.custom_path("lyrics", o.id)
+        if text:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text + "\n", "utf-8")
+        else:
+            p.unlink(missing_ok=True)  # back to the file's / downloaded lyrics
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
 
     # ---- presence
 

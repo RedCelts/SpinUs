@@ -31,12 +31,48 @@
   [hidden] { display:none !important; }
   .bar { height:10px; border-radius:5px; background:#111116; overflow:hidden; }
   .bar > div { height:100%; width:0; background:var(--accent); border-radius:5px; transition:width .6s ease; }
+  main.wide { max-width:760px; }
+  .tabs { display:flex; gap:6px; margin:0 0 18px; border-bottom:1px solid var(--line); }
+  .tabs button { background:none; color:var(--dim); border-radius:0; border-bottom:2px solid transparent; padding:10px 14px; }
+  .tabs button.on { color:var(--fg); border-bottom-color:var(--accent); }
+  .seg { display:flex; background:#111116; border:1px solid var(--line); border-radius:10px; padding:3px; margin-bottom:10px; }
+  .seg button { flex:1; background:none; color:var(--dim); padding:7px; font-weight:600; }
+  .seg button.on { background:var(--line); color:var(--fg); }
+  .res li { justify-content:flex-start; gap:12px; cursor:pointer; padding:8px 4px; border-radius:8px; }
+  .res li:hover { background:#22222a; }
+  .res img, .res .ph { width:46px; height:46px; border-radius:8px; object-fit:cover; background:#26262e; flex:none; }
+  .res .round img, .res .round .ph { border-radius:50%; }
+  .res .t { min-width:0; flex:1; }
+  .res .t b { display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .res .t span { color:var(--dim); font-size:13px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pill { font-size:11px; color:var(--accent); border:1px solid var(--accent); border-radius:20px; padding:1px 7px; flex:none; }
+  .ed-top { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; }
+  .pic { width:170px; height:170px; border-radius:12px; object-fit:cover; background:#26262e; display:block; }
+  .pic.round { border-radius:50%; }
+  .backdrop { width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:12px; background:#26262e; display:block; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .btns button { padding:7px 11px; font-size:14px; }
+  .field { margin-bottom:12px; }
+  .field label { display:flex; justify-content:space-between; font-size:13px; color:var(--dim); margin-bottom:4px; }
+  .field input, .field textarea { margin:0; }
+  .field .orig { font-size:12px; color:var(--dim); margin-top:3px; }
+  .field .orig a { color:var(--accent); cursor:pointer; margin-left:6px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+  .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:0 10px; }
+  textarea { font:inherit; background:#111116; color:var(--fg); width:100%; border:1px solid var(--line); border-radius:9px; padding:9px 12px; resize:vertical; }
+  textarea.mono { font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; min-height:260px; }
+  .ok { color:#6fdc9a; min-height:1.2em; margin:6px 0 0; }
+  a.link { color:var(--accent); cursor:pointer; text-decoration:none; }
 </style>
 </head>
 <body>
 <main>
   <h1>SpinUs server</h1>
   <p class="sub" id="sub">Your music, served from this computer.</p>
+  <nav class="tabs" id="tabs" hidden>
+    <button class="on" data-tab="server">Server</button>
+    <button data-tab="meta">Edit metadata</button>
+  </nav>
 
   <section class="card" id="login">
     <h2 id="loginTitle">Sign in</h2>
@@ -54,6 +90,21 @@
     <button id="mcGo">Save password</button>
     <p class="err" id="mcErr"></p>
   </section>
+
+  <div id="metaView" hidden>
+    <section class="card" id="metaList">
+      <div class="seg" id="metaKinds">
+        <button class="on" data-k="song">Songs</button><button data-k="album">Albums</button><button data-k="artist">Artists</button>
+      </div>
+      <div class="row" style="margin-bottom:6px">
+        <input id="mq" placeholder="Search songs" autocomplete="off">
+        <label class="chk"><input type="checkbox" id="mEdited"> Edited only</label>
+      </div>
+      <p class="sub" id="mCount" style="margin:4px 0 8px;font-size:13px"></p>
+      <ul class="res" id="mRes"></ul>
+    </section>
+    <section class="card" id="metaEd" hidden></section>
+  </div>
 
   <div id="app" hidden>
     <section class="card">
@@ -118,6 +169,7 @@ function signOut() {
   token = null;
   try { sessionStorage.removeItem("spinus-token"); } catch (e) {}
   $("app").hidden = true; $("login").hidden = false;
+  $("tabs").hidden = true; $("metaView").hidden = true;
 }
 
 async function load() {
@@ -127,6 +179,8 @@ async function load() {
   $("mustChange").hidden = true; $("app").hidden = false;
   $("sub").textContent = "Signed in as " + me.name + (me.isAdmin ? " (admin)" : "");
   $("usersCard").hidden = !me.isAdmin; $("scan").hidden = !me.isAdmin;
+  $("tabs").hidden = !me.isAdmin;
+  if (currentTab === "meta" && me.isAdmin) { $("app").hidden = true; $("metaView").hidden = false; }
   const st = await api("/api/library/status");
   const s = st.lastScan || {};
   $("nTracks").textContent = s.tracks ?? "–"; $("nAlbums").textContent = s.albums ?? "–"; $("nArtists").textContent = s.artists ?? "–";
@@ -205,6 +259,194 @@ function showFetch(st) {
   }
 }
 
+
+// ---------------------------------------------------------------- metadata editor
+let currentTab = "server";
+try { currentTab = sessionStorage.getItem("spinus-tab") || "server"; } catch (e) {}
+function showTab(t) {
+  currentTab = t;
+  try { sessionStorage.setItem("spinus-tab", t); } catch (e) {}
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+  $("app").hidden = t !== "server"; $("metaView").hidden = t !== "meta";
+  document.querySelector("main").classList.toggle("wide", t === "meta");
+  if (t === "meta" && !metaLoaded) { metaLoaded = true; metaSearch(); }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+let mKind = "song", metaLoaded = false, mTimer = null, mItem = null;
+const KNAME = { song: "songs", album: "albums", artist: "artists" };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const imgUrl = (id, tag, w = 300, extra = "") => "/api/images/" + id + "?w=" + w + "&token=" + encodeURIComponent(token) + (tag ? "&tag=" + tag : "") + extra;
+
+document.querySelectorAll("#metaKinds button").forEach(b => b.onclick = () => {
+  mKind = b.dataset.k;
+  document.querySelectorAll("#metaKinds button").forEach(x => x.classList.toggle("on", x === b));
+  $("mq").placeholder = "Search " + KNAME[mKind];
+  metaSearch();
+});
+$("mq").oninput = () => { clearTimeout(mTimer); mTimer = setTimeout(metaSearch, 200); };
+$("mEdited").onchange = metaSearch;
+
+async function metaSearch() {
+  const q = $("mq").value.trim();
+  const r = await api("/api/admin/meta?type=" + mKind + "&q=" + encodeURIComponent(q) + ($("mEdited").checked ? "&edited=1" : "") + "&limit=80");
+  $("mCount").textContent = r.total + " " + KNAME[mKind] + (r.total > r.items.length ? " · showing " + r.items.length + ", search to narrow down" : "");
+  $("mRes").innerHTML = "";
+  for (const it of r.items) {
+    const pic = it.imageTag ? el("img", { src: imgUrl(it.imageId, it.imageTag, 120), loading: "lazy" }) : el("div", { className: "ph" });
+    const li = el("li", { className: mKind === "artist" ? "round" : "" }, pic,
+      el("div", { className: "t" }, el("b", { textContent: it.name }), el("span", { textContent: it.subtitle || "" })));
+    if (it.edited) li.append(el("span", { className: "pill", textContent: "edited" }));
+    li.onclick = () => openItem(mKind, it.id);
+    $("mRes").append(li);
+  }
+}
+
+async function openItem(kind, id) {
+  try { renderEditor(kind, await api("/api/admin/meta/" + kind + "/" + id)); }
+  catch (e) { alert(e.message); }
+}
+
+function closeEditor() { $("metaEd").hidden = true; $("metaList").hidden = false; metaSearch(); }
+
+const FIELDS = {
+  song: [["title", "Title"], ["artists", "Artists", "list"], ["album", "Album"], ["albumArtist", "Album artist"],
+         ["track", "Track #", "num"], ["disc", "Disc #", "num"], ["year", "Year", "num"], ["genres", "Genres", "list"]],
+  album: [["name", "Title"], ["year", "Year", "num"], ["genres", "Genres", "list"], ["label", "Label"], ["review", "About this album", "text"]],
+  artist: [["name", "Name"], ["bio", "Biography", "text"]],
+};
+const show = (v, type) => v == null || v === "" ? "" : type === "list" ? (v || []).join("; ") : String(v);
+
+function renderEditor(kind, d) {
+  mItem = { kind, d };
+  const box = $("metaEd"); box.innerHTML = "";
+  $("metaList").hidden = true; box.hidden = false;
+  window.scrollTo(0, 0);
+  const msg = el("p", { className: "ok" }), err = el("p", { className: "err" });
+  const say = (m, bad) => { msg.textContent = bad ? "" : m; err.textContent = bad ? m : ""; };
+  const reload = nd => { renderEditor(kind, nd); };
+
+  const head = el("div", { className: "row", style: "justify-content:space-between;margin-bottom:14px" },
+    el("button", { className: "ghost", textContent: "← Back", onclick: closeEditor }),
+    el("span", { className: "sub", style: "margin:0;font-size:13px", textContent: { song: "Song", album: "Album", artist: "Artist" }[kind] }));
+  box.append(head);
+
+  // Picture
+  const picCol = el("div");
+  const pic = d.imageTag ? el("img", { className: "pic" + (kind === "artist" ? " round" : ""), src: imgUrl(d.imageId, d.imageTag, 400) })
+                         : el("div", { className: "pic" + (kind === "artist" ? " round" : "") });
+  picCol.append(pic);
+  const file = el("input", { type: "file", accept: "image/*", hidden: true });
+  const upload = async (f, slot) => {
+    if (!f) return;
+    say("Uploading…");
+    try {
+      const r = await fetch("/api/admin/meta/" + kind + "/" + d.id + "/picture?slot=" + slot,
+        { method: "PUT", body: f, headers: { Authorization: "Bearer " + token, "Content-Type": f.type || "application/octet-stream" } });
+      const b = await r.json();
+      if (!r.ok) throw new Error(b.error || "HTTP " + r.status);
+      reload(b); setTimeout(() => $("metaEd").querySelector(".ok").textContent = "Picture saved.", 0);
+    } catch (e) { say(e.message, true); }
+  };
+  const delPic = async slot => {
+    try { reload(await api("/api/admin/meta/" + kind + "/" + d.id + "/picture?slot=" + slot, { method: "DELETE" })); }
+    catch (e) { say(e.message, true); }
+  };
+  file.onchange = () => upload(file.files[0], "primary");
+  const pb = el("div", { className: "btns" });
+  if (d.canUploadPicture) {
+    pb.append(file, el("button", { textContent: "Upload picture", onclick: () => file.click() }));
+    if (d.customPicture) pb.append(el("button", { className: "ghost", textContent: "Remove mine", onclick: () => delPic("primary") }));
+  } else {
+    pb.append(el("span", { className: "sub", style: "margin:0;font-size:13px;max-width:170px",
+      innerHTML: "Uses the album cover. " }));
+    pb.lastChild.append(el("a", { className: "link", textContent: "Edit album →", onclick: () => openItem("album", d.albumId) }));
+  }
+  picCol.append(pb);
+
+  const info = el("div", { style: "flex:1;min-width:220px" });
+  info.append(el("h2", { textContent: d.name, style: "font-size:20px;margin:0 0 4px" }),
+              el("p", { className: "sub", style: "margin:0 0 8px", textContent: d.subtitle || "" }));
+  if (kind === "song") {
+    info.append(el("p", { className: "sub", style: "margin:0 0 8px;font-size:12px;word-break:break-all", textContent: "File: " + d.file }));
+  }
+  if (kind === "album" && d.artistId)
+    info.append(el("a", { className: "link", textContent: "Edit artist " + d.artist + " →", onclick: () => openItem("artist", d.artistId) }));
+  box.append(el("div", { className: "ed-top" }, picCol, info));
+
+  if (kind === "artist") {
+    const bf = el("input", { type: "file", accept: "image/*", hidden: true });
+    bf.onchange = () => upload(bf.files[0], "backdrop");
+    const bimg = d.backdropTag ? el("img", { className: "backdrop", src: imgUrl(d.id, d.backdropTag, 900, "&type=backdrop&index=0") }) : el("div", { className: "backdrop" });
+    const bb = el("div", { className: "btns" }, bf, el("button", { textContent: "Upload backdrop", onclick: () => bf.click() }));
+    if (d.customBackdrop) bb.append(el("button", { className: "ghost", textContent: "Remove mine", onclick: () => delPic("backdrop") }));
+    box.append(el("h2", { textContent: "Backdrop", style: "margin:20px 0 8px" }), bimg, bb);
+  }
+
+  // Fields
+  const form = el("div", { style: "margin-top:20px" });
+  const inputs = {};
+  const mkField = ([k, label, type]) => {
+    const inp = type === "text" ? el("textarea", { rows: 5 }) : el("input", type === "num" ? { inputMode: "numeric" } : {});
+    inp.value = show(d.fields[k], type);
+    inputs[k] = inp;
+    const f = el("div", { className: "field" },
+      el("label", {}, el("span", { textContent: label }), el("span", { textContent: type === "list" ? "separate with ;" : "" })), inp);
+    const orig = d.original ? d.original[k] : undefined;
+    if (d.editedFields.includes(k)) {
+      const o = el("div", { className: "orig", textContent: "Edited · in the file: " + (show(orig, type) || "(empty)") });
+      o.append(el("a", { textContent: "Undo", onclick: () => { inp.value = show(orig, type); } }));
+      f.append(o);
+    }
+    return f;
+  };
+  const defs = FIELDS[kind];
+  if (kind === "song") {
+    form.append(mkField(defs[0]), mkField(defs[1]),
+      el("div", { className: "grid2" }, mkField(defs[2]), mkField(defs[3])),
+      el("div", { className: "grid3" }, mkField(defs[4]), mkField(defs[5]), mkField(defs[6])), mkField(defs[7]));
+  } else if (kind === "album") {
+    form.append(mkField(defs[0]), el("div", { className: "grid2" }, mkField(defs[1]), mkField(defs[3])), mkField(defs[2]), mkField(defs[4]));
+  } else defs.forEach(f => form.append(mkField(f)));
+  const save = el("button", { textContent: "Save changes" });
+  save.onclick = async () => {
+    const fields = {};
+    for (const [k, , type] of defs) fields[k] = type === "list" ? inputs[k].value.split(";") : inputs[k].value;
+    save.disabled = true;
+    try { const nd = await api("/api/admin/meta/" + kind + "/" + d.id, { method: "PUT", body: JSON.stringify({ fields }) }); reload(nd); $("metaEd").querySelector(".ok").textContent = "Saved. The app picks it up on its next refresh."; }
+    catch (e) { say(e.message, true); save.disabled = false; }
+  };
+  const reset = el("button", { className: "ghost", textContent: "Reset all to file tags" });
+  reset.onclick = async () => {
+    if (!confirm("Undo every edit, picture" + (kind === "song" ? " and lyrics" : "") + " you made for " + d.name + "?")) return;
+    try { reload(await api("/api/admin/meta/" + kind + "/" + d.id, { method: "DELETE" })); } catch (e) { say(e.message, true); }
+  };
+  form.append(el("div", { className: "btns" }, save, ...(d.edited ? [reset] : [])));
+  box.append(form);
+
+  // Lyrics (songs)
+  if (kind === "song") {
+    const ta = el("textarea", { className: "mono", value: d.lyrics || "", placeholder: "Paste lyrics here.\n\nFor synced lyrics, start each line with a time:\n[00:12.50] First line\n[00:16.20] Second line" });
+    ta.value = d.lyrics || "";
+    const lf = el("input", { type: "file", accept: ".lrc,.txt,text/plain", hidden: true });
+    lf.onchange = async () => { if (lf.files[0]) ta.value = await lf.files[0].text(); };
+    const synced = /\[\d{1,3}:\d{1,2}([.:]\d{1,3})?\]/.test(d.lyrics || "");
+    const src = d.lyrics ? "From: " + d.lyricsSource + (synced ? " · synced" : " · not synced") : "No lyrics yet";
+    const ls = el("button", { textContent: "Save lyrics" });
+    ls.onclick = async () => {
+      try { const nd = await api("/api/admin/meta/song/" + d.id + "/lyrics", { method: "PUT", body: JSON.stringify({ text: ta.value }) }); reload(nd); $("metaEd").querySelector(".ok").textContent = "Lyrics saved."; }
+      catch (e) { say(e.message, true); }
+    };
+    const lb = el("div", { className: "btns" }, lf, ls, el("button", { className: "ghost", textContent: "Load .lrc / .txt file", onclick: () => lf.click() }));
+    if (d.customLyrics) lb.append(el("button", { className: "ghost", textContent: "Use original lyrics", onclick: async () => {
+      try { reload(await api("/api/admin/meta/song/" + d.id + "/lyrics", { method: "PUT", body: JSON.stringify({ text: "" }) })); } catch (e) { say(e.message, true); }
+    } }));
+    box.append(el("h2", { textContent: "Lyrics", style: "margin:22px 0 4px" }),
+      el("p", { className: "sub", style: "margin:0 0 8px;font-size:13px", textContent: src }), ta, lb);
+  }
+  box.append(msg, err);
+}
+
 api("/api/info").then(i => { if (i.needsSetup) { $("loginTitle").textContent = "Create the admin account"; $("go").textContent = "Create and sign in"; } });
 
 $("go").onclick = async () => {
@@ -213,6 +455,7 @@ $("go").onclick = async () => {
     const r = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: $("u").value, password: $("p").value, deviceId: "web-admin", deviceName: "Browser", client: "SpinUs web" }) });
     token = r.token;
     try { sessionStorage.setItem("spinus-token", token); } catch (e) {}
+    currentTab = "server";
     load();
   } catch (e) { $("loginErr").textContent = e.message; }
 };
@@ -233,7 +476,7 @@ $("mcGo").onclick = async () => {
   catch (e) { $("mcErr").textContent = e.message; }
 };
 $("out").onclick = async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch (e) {} signOut(); };
-if (token) load().catch(signOut);
+if (token) load().then(() => { if (currentTab === "meta") showTab("meta"); }).catch(signOut);
 </script>
 </body>
 </html>
