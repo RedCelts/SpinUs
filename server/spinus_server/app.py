@@ -197,6 +197,7 @@ class SpinUs:
 
         r.add_get("/api/admin/meta", self.meta_search)
         r.add_get("/api/admin/meta/suggest", self.meta_suggest)
+        r.add_post("/api/admin/meta/bulk", self.meta_bulk)
         r.add_get("/api/admin/autofix", self.autofix_status)
         r.add_post("/api/admin/autofix", self.autofix_start)
         r.add_delete("/api/admin/autofix", self.autofix_stop)
@@ -1283,7 +1284,27 @@ class SpinUs:
     async def meta_put(self, request):
         kind, o = self._meta_obj(request)
         body = await request.json()
-        fields = body.get("fields", body)
+        self._apply_fields(kind, o, body.get("fields", body))
+        await self._rebuild()
+        return json_response(self._reload(kind, o.id))
+
+    async def meta_bulk(self, request):
+        """Same fields on many songs at once: {"ids": [...], "fields": {...}}.
+        Only the fields sent change; each song keeps the rest."""
+        self.require_admin(request)
+        body = await request.json()
+        fields = {k: v for k, v in (body.get("fields") or {}).items()
+                  if k in ("album", "albumArtist", "artists", "year", "genres", "disc")}
+        idx = self.library.index
+        songs = [idx.tracks[i] for i in body.get("ids") or [] if i in idx.tracks]
+        if not songs or not fields:
+            return json_response({"error": "Pick some songs and at least one field."}, status=400)
+        for t in songs:
+            self._apply_fields("song", t, fields)
+        await self._rebuild()
+        return json_response({"updated": len(songs)})
+
+    def _apply_fields(self, kind: str, o, fields: dict):
         detail = self._meta_detail(kind, o)
         allowed = {"song": TRACK_FIELDS, "album": ("name", "year", "genres", "label", "review"),
                    "artist": ("name", "bio")}[kind]
@@ -1307,8 +1328,6 @@ class SpinUs:
         else:
             e.pop("_auto", None)
         self.db.set_edit(ekind, o.id, e)
-        await self._rebuild()
-        return json_response(self._reload(kind, o.id))
 
     async def meta_reset(self, request):
         kind, o = self._meta_obj(request)

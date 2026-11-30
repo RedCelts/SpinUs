@@ -63,6 +63,11 @@
   textarea.mono { font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; min-height:260px; }
   #afList label.chk { white-space:normal; align-items:flex-start; font-size:14px; }
   #afList label.chk input { margin-top:3px; }
+  #bulkBar { position:sticky; bottom:10px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:10px;
+             background:#202028; border:1px solid var(--line); border-radius:12px; padding:10px 12px; box-shadow:0 8px 24px rgba(0,0,0,.5); font-size:14px; }
+  #bulkBar button { padding:7px 12px; font-size:14px; }
+  .res input.sel { width:20px; height:20px; margin:0; flex:none; accent-color:var(--accent); }
+  .res li.picked { background:#26262e; }
   .ok { color:#6fdc9a; min-height:1.2em; margin:6px 0 0; }
   a.link { color:var(--accent); cursor:pointer; text-decoration:none; }
   .field { position:relative; }
@@ -139,9 +144,16 @@
       <div class="row" style="margin-bottom:6px">
         <input id="mq" placeholder="Search songs" autocomplete="off">
         <label class="chk"><input type="checkbox" id="mEdited"> Edited only</label>
+        <button class="ghost" id="mSelect" style="padding:7px 11px;font-size:14px">Select</button>
       </div>
       <p class="sub" id="mCount" style="margin:4px 0 8px;font-size:13px"></p>
       <ul class="res" id="mRes"></ul>
+      <div id="bulkBar" hidden>
+        <span id="bulkN">0 selected</span>
+        <a class="link" id="bulkAll">Select all shown</a>
+        <a class="link" id="bulkNone">Clear</a>
+        <button id="bulkEdit" style="margin-left:auto">Edit selected</button>
+      </div>
     </section>
     <section class="card" id="metaEd" hidden></section>
   </div>
@@ -374,8 +386,64 @@ const KNAME = { song: "songs", album: "albums", artist: "artists" };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const imgUrl = (id, tag, w = 300, extra = "") => "/api/images/" + id + "?w=" + w + "&token=" + encodeURIComponent(token) + (tag ? "&tag=" + tag : "") + extra;
 
+// ---- select songs, edit them together
+let selecting = false, shownIds = [];
+const selected = new Map();  // id -> title, kept across searches
+function bulkUpdate() {
+  $("bulkBar").hidden = !selecting;
+  $("bulkN").textContent = selected.size + " selected";
+  $("bulkEdit").disabled = !selected.size;
+  $("mSelect").textContent = selecting ? "Done" : "Select";
+  $("mSelect").hidden = mKind !== "song";
+}
+$("mSelect").onclick = () => { selecting = !selecting; if (!selecting) selected.clear(); bulkUpdate(); metaSearch(); };
+$("bulkAll").onclick = () => { shownIds.forEach(id => { if (!selected.has(id)) selected.set(id, ""); }); bulkUpdate(); metaSearch(); };
+$("bulkNone").onclick = () => { selected.clear(); bulkUpdate(); metaSearch(); };
+$("bulkEdit").onclick = () => openBulk();
+
+function openBulk() {
+  const box = $("metaEd"); box.innerHTML = "";
+  $("metaList").hidden = true; box.hidden = false; window.scrollTo(0, 0);
+  const n = selected.size;
+  const err = el("p", { className: "err" });
+  box.append(el("div", { className: "row", style: "justify-content:space-between;margin-bottom:14px" },
+    el("button", { className: "ghost", textContent: "← Back", onclick: () => { box.hidden = true; $("metaList").hidden = false; } }),
+    el("span", { className: "sub", style: "margin:0;font-size:13px", textContent: "Bulk edit" })));
+  box.append(el("h2", { textContent: "Edit " + n + " song" + (n === 1 ? "" : "s"), style: "font-size:20px;margin:0 0 4px" }),
+    el("p", { className: "sub", style: "margin:0 0 16px;font-size:13px", textContent: "Leave a field blank to keep each song's own value." }));
+  const defs = [["album", "Album", "", "albums", false], ["albumArtist", "Album artist (main)", "", "artists", false],
+                ["year", "Year", "num"], ["genres", "Genres", "list", "genres", true]];
+  const inputs = {};
+  for (const [k, label, type, src, multi] of defs) {
+    const inp = el("input", type === "num" ? { inputMode: "numeric" } : {});
+    inputs[k] = inp;
+    box.append(el("div", { className: "field" },
+      el("label", {}, el("span", { textContent: label }), el("span", { textContent: type === "list" ? "separate with ;" : "" })), inp));
+    if (src) attachSuggest(inp, src, multi);
+  }
+  const save = el("button", { textContent: "Save to " + n + " song" + (n === 1 ? "" : "s") });
+  save.onclick = async () => {
+    const fields = {};
+    for (const [k, , type] of defs) {
+      const v = inputs[k].value.trim();
+      if (v) fields[k] = type === "list" ? v.split(";") : v;
+    }
+    if (!Object.keys(fields).length) { err.textContent = "Fill in at least one field."; return; }
+    save.disabled = true; err.textContent = "";
+    try {
+      const r = await api("/api/admin/meta/bulk", { method: "POST", body: JSON.stringify({ ids: [...selected.keys()], fields }) });
+      selected.clear(); selecting = false; suggest = null; bulkUpdate();
+      box.hidden = true; $("metaList").hidden = false; await metaSearch();
+      $("mCount").textContent = "Saved to " + r.updated + " song" + (r.updated === 1 ? "" : "s") + ". " + $("mCount").textContent;
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  };
+  box.append(el("div", { className: "btns" }, save), err);
+}
+
 document.querySelectorAll("#metaKinds button").forEach(b => b.onclick = () => {
   mKind = b.dataset.k;
+  if (mKind !== "song") { selecting = false; selected.clear(); }
+  bulkUpdate();
   document.querySelectorAll("#metaKinds button").forEach(x => x.classList.toggle("on", x === b));
   $("mq").placeholder = "Search " + KNAME[mKind];
   metaSearch();
@@ -388,12 +456,21 @@ async function metaSearch() {
   const r = await api("/api/admin/meta?type=" + mKind + "&q=" + encodeURIComponent(q) + ($("mEdited").checked ? "&edited=1" : "") + "&limit=80");
   $("mCount").textContent = r.total + " " + KNAME[mKind] + (r.total > r.items.length ? " · showing " + r.items.length + ", search to narrow down" : "");
   $("mRes").innerHTML = "";
+  shownIds = r.items.map(it => it.id);
   for (const it of r.items) {
     const pic = it.imageTag ? el("img", { src: imgUrl(it.imageId, it.imageTag, 120), loading: "lazy" }) : el("div", { className: "ph" });
     const li = el("li", { className: mKind === "artist" ? "round" : "" }, pic,
       el("div", { className: "t" }, el("b", { textContent: it.name }), el("span", { textContent: it.subtitle || "" })));
     if (it.edited) li.append(el("span", { className: "pill", textContent: "edited" }));
-    li.onclick = () => openItem(mKind, it.id);
+    if (selecting) {
+      const cb = el("input", { type: "checkbox", className: "sel", checked: selected.has(it.id) });
+      li.prepend(cb);
+      li.classList.toggle("picked", selected.has(it.id));
+      li.onclick = e => {
+        if (selected.has(it.id)) selected.delete(it.id); else selected.set(it.id, it.name);
+        cb.checked = selected.has(it.id); li.classList.toggle("picked", cb.checked); bulkUpdate();
+      };
+    } else li.onclick = () => openItem(mKind, it.id);
     $("mRes").append(li);
   }
 }

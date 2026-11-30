@@ -821,6 +821,8 @@ def test_autofix_spelling_rules():
     assert spelling_fix("Mi Album", "Mi Album (Deluxe Edition)") is None  # no edition added
     assert spelling_fix("Barak Feat. Christine D'Clario", "Barak") is None  # different artist credit
     assert spelling_fix("Hosanna", "Grace") is None
+    assert spelling_fix("Mi Generación", "Generación") is None  # a different album
+    assert spelling_fix("Lilly Goodman", "Lily Goodman") == "Lily Goodman"  # a typo (same words)
 
 
 def test_split_artist_credits():
@@ -835,3 +837,18 @@ def test_split_artist_credits():
     assert split_credit("Marcos Witt con Alex Campos", known) == ["Marcos Witt", "Alex Campos"]
     assert title_features("Canción (feat. Redimi2)") == ("Canción", ["Redimi2"])
     assert title_features("Song (Live)") == ("Song (Live)", [])
+
+
+async def test_bulk_edit_songs(client):
+    h, _ = await login(client)
+    tracks = (await j(client, "/api/tracks", h))["items"]
+    pick = [t["id"] for t in tracks if t["title"] in ("Synced Song", "Loose Single")]
+    await j(client, "/api/admin/meta/bulk", h, 200, "POST",
+            {"ids": pick, "fields": {"album": "Mixtape", "albumArtist": "DJ Oniel"}})
+    after = {t["id"]: t for t in (await j(client, "/api/tracks", h))["items"]}
+    assert {after[i]["album"] for i in pick} == {"Mixtape"}
+    assert len({after[i]["albumId"] for i in pick}) == 1
+    alb = next(a for a in (await j(client, "/api/albums", h))["items"] if a["name"] == "Mixtape")
+    assert after[pick[0]]["albumArtist"] == "DJ Oniel" and alb["id"] == after[pick[0]]["albumId"]
+    assert after[pick[0]]["title"] in ("Synced Song", "Loose Single")  # other fields untouched
+    await j(client, "/api/admin/meta/bulk", h, 400, "POST", {"ids": pick, "fields": {}})

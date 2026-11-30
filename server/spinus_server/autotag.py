@@ -111,11 +111,17 @@ def strict(text: str) -> str:
 
 
 def sim(a: str | None, b: str | None, exact: bool = False) -> float:
+    """How alike two names are (0-1). Names with a different number of
+    words count as different ("Mi Generación" is not "Generación")."""
     key = strict if exact else norm
     a, b = key(a or ""), key(b or "")
     if not a or not b:
         return 0.0
-    return 1.0 if a == b else SequenceMatcher(None, a, b).ratio()
+    if a == b:
+        return 1.0
+    if len(a.split()) != len(b.split()):
+        return 0.0
+    return SequenceMatcher(None, a, b).ratio()
 
 
 def keep_style(local: str, remote: str) -> str:
@@ -133,7 +139,7 @@ def spelling_fix(local: str | None, remote: str | None) -> str | None:
     if not local or not remote:
         return None
     fixed = keep_style(local, remote)
-    if fixed != local and sim(local, fixed, exact=True) >= 0.8:
+    if fixed != local and sim(local, fixed, exact=True) >= 0.88:
         return fixed
     return None
 
@@ -335,7 +341,7 @@ class AutoTagger:
             for h in (self.deezer("/search/album", q=q, limit=10) or {}).get("data", []):
                 a = sim(alb.artist, (h.get("artist") or {}).get("name"))
                 t = sim(alb.name, h.get("title"))
-                if a < 0.8 or t < 0.8:
+                if a < 0.85 or t < 0.88:
                     continue
                 s = a + t - abs((h.get("nb_tracks") or 0) - len(alb.track_ids)) * 0.01
                 if s > score:
@@ -374,7 +380,7 @@ class AutoTagger:
                 s = max(sim(t.title, d.get("title_short")), sim(t.title, d.get("title")))
                 return s + (0.05 if d.get("track_position") == t.track else 0)
             d = max(tracks, key=score, default=None)
-            if not d or score(d) < 0.75:
+            if not d or score(d) < 0.88:
                 if o["genres"] and genres and (not t.genres or o["replaceGenres"]):
                     self._set("track", t.id, "genres", genres, t.genres)
                 continue
@@ -400,7 +406,7 @@ class AutoTagger:
             for h in (self.deezer("/search/track", q=q, limit=10) or {}).get("data", []):
                 a = sim(artist, (h.get("artist") or {}).get("name"))
                 s = max(sim(t.title, h.get("title_short")), sim(t.title, h.get("title")))
-                if a >= 0.8 and s >= 0.8 and a + s > score:
+                if a >= 0.85 and s >= 0.88 and a + s > score:
                     best, score = h, a + s
             if best:
                 break
