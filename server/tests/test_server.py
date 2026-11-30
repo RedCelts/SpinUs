@@ -788,7 +788,7 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
     server.db.set_edit("track", pl, {**server.db.get_edit("track", pl), "_auto": ["artists", "title"]})  # as if tagged so
     await j(c, f"/api/admin/meta/song/{nl}", h, method="PUT", body={"fields": {"track": 9}})  # by hand: kept
 
-    r = await j(c, "/api/admin/autofix", h, 202, "POST", {"bioLanguage": "es"})
+    r = await j(c, "/api/admin/autofix", h, 202, "POST", {})
     assert r["running"]
     for _ in range(400):
         s = await j(c, "/api/admin/autofix", h)
@@ -809,7 +809,7 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
     arts = {a["name"]: a for a in (await j(c, "/api/artists", h))["items"]}
     assert "Test Artíst" in arts and "Other Band" in arts
     ob = arts["Other Band"]["id"]
-    assert (await j(c, f"/api/items/{ob}", h))["overview"].startswith("Biografía")
+    assert (await j(c, f"/api/items/{ob}", h))["overview"] == "English bio of the band."
     d = await j(c, f"/api/admin/meta/artist/{ob}", h)
     assert d["autoFields"] == ["bio"] and d["backdropTag"] and d["imageTag"]
     assert (await j(c, f"/api/items/{arts['Test Artíst']['id']}", h))["overview"] == "A test & artist."
@@ -1147,3 +1147,37 @@ async def test_friend_mixes(client):
     rng = __import__("random").Random(1)
     mix = fm.friend_mix(db, client.server_obj.library.index, me["user"]["id"], fid, rng)
     assert {t.id for t in mix} >= {t["id"] for t in tracks[:5]} - set()
+
+
+
+
+def test_autofix_replaces_old_spanish_bios(tmp_path):
+    import spinus_server.autotag as at
+    from types import SimpleNamespace as NS
+
+    class DB:
+        def __init__(self):
+            self.e = {("artist", "a1"): {"bio": "Biografía en español.", "_auto": ["bio"]}}
+        def edits(self): return dict(self.e)
+        def get_edit(self, k, i): return dict(self.e.get((k, i), {}))
+        def set_edit(self, k, i, d):
+            if d: self.e[(k, i)] = d
+            else: self.e.pop((k, i), None)
+    db = DB()
+    art = NS(id="a1", name="Band", folder=None, image_tag="x", backdrop_files=["x"], album_ids=[], track_ids=[])
+    lib = NS(index=NS(artists={"a1": art}, albums={}, tracks={}), edits=db.e, custom_dir=None,
+             nfo_text=lambda *a: None, custom_path=lambda *a: None)
+    tagger = at.AutoTagger(lib, db, None, tmp_path, rebuild=lambda: None)
+    tagger.state["checked"] = {"artist:a1": 1}
+    tagger.options = {**at.DEFAULTS, "names": False, "pictures": False}
+    tagger.resolve = lambda a: {"id": 1, "name": "Band", "picture": None, "albums": []}
+    tagger.audiodb_artist = lambda n: {"strArtist": "Band", "strBiography": "English bio.", "strBiographyES": "No."}
+    tagger.changes, tagger.progress = 0, {}
+    tagger.do_artist(art)
+    assert db.e[("artist", "a1")]["bio"] == "English bio."
+    # No English biography anywhere: the Spanish one is removed.
+    db.e[("artist", "a1")] = {"bio": "Biografía en español.", "_auto": ["bio"]}
+    tagger.audiodb_artist = lambda n: {"strArtist": "Band", "strBiographyES": "Solo español."}
+    tagger.wiki_bio = lambda n, langs: None
+    tagger.do_artist(art)
+    assert ("artist", "a1") not in db.e

@@ -39,7 +39,7 @@ MUSIC_WORDS = ("cantante", "músico", "musico", "banda", "grupo musical", "canta
                "singer", "musician", "band", "rapper", "songwriter", "duo", "group", "worship", "adoración", "ministerio")
 
 DEFAULTS = {"split": True, "names": True, "details": True, "genres": True, "replaceGenres": False, "bios": True,
-            "pictures": True, "replacePictures": False, "bioLanguage": "es", "redo": False}
+            "pictures": True, "replacePictures": False, "redo": False}
 
 # "X feat. Y", "X ft. Y", "X con Y", "X featuring Y", "X with Y"
 _FEAT = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|con|with)\s+", re.I)
@@ -341,20 +341,24 @@ class AutoTagger:
         if o["names"] and (fixed := spelling_fix(art.name, dz["name"])):
             self._set("artist", art.id, "name", fixed, art.name)
             name = fixed
-        has_bio = bool(self.library.edits.get(("artist", art.id), {}).get("bio")
+        e = self.library.edits.get(("artist", art.id), {})
+        old_auto_bio = "bio" in e.get("_auto", [])  # earlier runs could pick Spanish: redo those
+        has_bio = bool((e.get("bio") and not old_auto_bio)
                        or self.library.nfo_text(art.folder, "artist.nfo", ("biography", "plot", "outline")))
         adb = self.audiodb_artist(name) if ((o["bios"] and not has_bio) or o["pictures"]) else None
         if o["bios"] and not has_bio:
-            first = o.get("bioLanguage", "es")
-            langs = [first, "en" if first == "es" else "es"]
-            field = {"es": ("strBiographyES",), "en": ("strBiography", "strBiographyEN")}
-            bio = None
-            for lang in langs:
-                for f in field[lang]:
-                    bio = bio or ((adb or {}).get(f) or "").strip() or None
-            bio = bio or self.wiki_bio(name, langs)
+            # English only.
+            bio = ((adb or {}).get("strBiographyEN") or (adb or {}).get("strBiography") or "").strip() or None
+            bio = bio or self.wiki_bio(name, ["en"])
             if bio:
-                self._set("artist", art.id, "bio", bio, None)
+                self._set("artist", art.id, "bio", bio, e.get("bio"))
+            elif old_auto_bio:
+                kept = {k: v for k, v in e.items() if k != "bio"}
+                kept["_auto"] = [f for f in e.get("_auto", []) if f != "bio"]
+                if not kept["_auto"]:
+                    kept.pop("_auto")
+                self.db.set_edit("artist", art.id, kept)
+                self.changes += 1
         if o["pictures"]:
             photo = (adb or {}).get("strArtistThumb") or dz.get("picture")
             self._picture("artist", art.id, photo, art.image_tag is not None)
@@ -505,6 +509,13 @@ class AutoTagger:
                 self.split_pass()
                 if self.changes:
                     self.rebuild()
+            if not self.state.get("bioEnglishOnly"):
+                # Once: re-check artists whose biography an older version picked (maybe Spanish).
+                checked = self.state.setdefault("checked", {})
+                for (kind, item_id), e in self.db.edits().items():
+                    if kind == "artist" and "bio" in e.get("_auto", []):
+                        checked.pop(f"artist:{item_id}", None)
+                self.state["bioEnglishOnly"] = True
             jobs = self.jobs()
             counts = collections.Counter(k for k, _ in jobs)
             self.progress = {"done": 0, "total": len(jobs), "changes": self.changes, "matched": 0, "current": None,

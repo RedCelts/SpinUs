@@ -119,8 +119,7 @@
           <label class="chk"><input type="checkbox" data-o="details" checked> Fix years, track &amp; disc numbers, labels</label>
           <label class="chk"><input type="checkbox" data-o="genres" checked> Fill in missing genres</label>
           <label class="chk" style="margin-left:22px"><input type="checkbox" data-o="replaceGenres"> Also replace genres I already have</label>
-          <label class="chk"><input type="checkbox" data-o="bios" checked> Fill in missing biographies in
-            <select id="afLang" style="width:auto;margin:0;padding:3px 6px"><option value="es">Español</option><option value="en">English</option></select></label>
+          <label class="chk"><input type="checkbox" data-o="bios" checked> Fill in missing biographies (English)</label>
           <label class="chk"><input type="checkbox" data-o="pictures" checked> Fill in missing album covers, artist photos, backdrops</label>
           <label class="chk" style="margin-left:22px;white-space:normal"><input type="checkbox" data-o="replacePictures"> Also replace pictures I already have (never ones I uploaded)</label>
           <label class="chk" style="white-space:normal"><input type="checkbox" data-o="redo"> Check everything again, including items checked before</label>
@@ -321,7 +320,6 @@ function afShow(st) {
   if (!afOptsSet && st.options) {
     afOptsSet = true;
     document.querySelectorAll("#afOpts [data-o]").forEach(c => { if (c.dataset.o !== "redo" && c.dataset.o in st.options) c.checked = !!st.options[c.dataset.o]; });
-    if (st.options.bioLanguage) $("afLang").value = st.options.bioLanguage;
   }
   const p = st.progress;
   $("afRun").hidden = !st.running;
@@ -354,7 +352,7 @@ function afShow(st) {
 }
 async function afPoll() { try { afShow(await api("/api/admin/autofix")); } catch (e) {} }
 $("afGo").onclick = async () => {
-  const o = { bioLanguage: $("afLang").value };
+  const o = {};
   document.querySelectorAll("#afOpts [data-o]").forEach(c => o[c.dataset.o] = c.checked);
   $("afGo").disabled = true;
   try { afShow(await api("/api/admin/autofix", { method: "POST", body: JSON.stringify(o) })); }
