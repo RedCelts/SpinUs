@@ -245,6 +245,8 @@
     <string name="inbox_toast_rec">%1$s recommended something to you</string>
     <string name="inbox_toast_request">%1$s wants to be friends</string>
     <string name="inbox_toast_accepted">You and %1$s are now friends</string>
+    <string name="inbox_toast_game_challenge">%1$s challenged you to Guess the Song</string>
+    <string name="inbox_toast_game_finished">%1$s finished your game: see who won</string>
     <!-- v2.2.0: friends -->
     <string name="friend_add">Add friend</string>
     <string name="friend_my_qr">My QR code</string>

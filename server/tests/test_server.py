@@ -144,7 +144,6 @@ async def test_library(client):
     assert ad["type"] == "MusicAlbum" and ad["parentBackdropItemId"] == ta["id"]
     by_name = await j(client, "/api/artists/by-name?name=test%20artist", h)
     assert by_name["id"] == ta["id"]
-    await j(client, "/api/artists/by-name?name=nobody", h, 404) if False else None
     assert (await client.get("/api/artists/by-name?name=nobody", headers=h)).status == 404
 
     by_artist = (await j(client, f"/api/albums?artistId={ta['id']}&sort=year&order=desc", h))["items"]
@@ -876,3 +875,48 @@ async def test_bulk_edit_songs(client):
     assert after[pick[0]]["albumArtist"] == "DJ Oniel" and alb["id"] == after[pick[0]]["albumId"]
     assert after[pick[0]]["title"] in ("Synced Song", "Loose Single")  # other fields untouched
     await j(client, "/api/admin/meta/bulk", h, 400, "POST", {"ids": pick, "fields": {}})
+async def test_guess_the_song(client):
+    h, me = await login(client)
+    await j(client, "/api/users", h, 201, "POST", {"name": "Friend", "password": "pw2", "temporary": False})
+    fh, fb = await login(client, "Friend", "pw2", "phone-2")
+    fid = fb["user"]["id"]
+    # Only friends can be challenged.
+    await j(client, "/api/games", h, 400, "POST", {"friendId": fid})
+    await befriend(client, h, fh, fid)
+    tracks = (await j(client, "/api/tracks", h))["items"]
+    g = await j(client, "/api/games", h, 201, "POST", {"friendId": fid})
+    gid = g["id"]
+    n = g["rounds"]
+    assert 1 <= n <= 10 and g["status"] == "your-turn"
+    # The friend sees it as their turn, and in the badge.
+    assert (await j(client, "/api/recommendations/unread", fh))["games"] == 1
+    d = await j(client, f"/api/games/{gid}", h)
+    assert len(d["items"]) == n and all(len(r["options"]) == 4 for r in d["items"])
+    assert "answer" not in d["items"][0] and "track" not in d["items"][0]
+    r = await client.get(f"/api/games/{gid}/clip/0", headers=h)
+    assert r.status == 200 and r.content_type == "audio/mpeg" and len(await r.read()) > 500
+    # Play every round: me always slow-but-right, friend fast-but-right on round 0, wrong after.
+    import spinus_server.games as games_mod
+    rounds = games_mod.get(client.server_obj.db, gid)["rounds"]
+    for i, rd in enumerate(rounds):
+        a = await j(client, f"/api/games/{gid}/answer", h, 200, "POST", {"round": i, "choice": rd["a"], "ms": 3000})
+        assert a["correct"] and a["answer"] == rd["a"] and a["track"]["id"] == rd["t"]
+    await j(client, f"/api/games/{gid}/answer", h, 409, "POST", {"round": 0, "choice": 0, "ms": 1})
+    assert (await j(client, f"/api/games/{gid}", h))["status"] == "waiting"
+    for i, rd in enumerate(rounds):
+        choice = rd["a"] if i == 0 else (rd["a"] + 1) % 4
+        a = await j(client, f"/api/games/{gid}/answer", fh, 200, "POST", {"round": i, "choice": choice, "ms": 1000})
+        assert a["winner"] == ("me" if i == 0 else "them")
+    mine = await j(client, f"/api/games/{gid}", h)
+    assert mine["status"] == "done" and mine["result"] == ("win" if n > 1 else "loss")
+    lst = await j(client, "/api/games", fh)
+    rec = lst["records"][0]
+    assert rec["name"] == "Oniel" and rec["losses" if n > 1 else "wins"] == 1
+    lv = await j(client, "/api/me/level", h)
+    parts = {p["key"]: p for p in lv["breakdown"]}
+    assert parts["game_rounds"]["count"] == n - 1 and parts["game_wins"]["count"] == (1 if n > 1 else 0)
+    # Finished games stay; a new challenge can be declined by the friend.
+    await j(client, f"/api/games/{gid}", fh, 409, "DELETE")
+    g2 = await j(client, "/api/games", h, 201, "POST", {"friendId": fid})
+    await j(client, f"/api/games/{g2['id']}", h, 409, "DELETE")
+    await j(client, f"/api/games/{g2['id']}", fh, 204, "DELETE")

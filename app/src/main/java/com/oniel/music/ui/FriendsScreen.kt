@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,15 +56,14 @@ val FriendEmojis = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDE0A", "\uD83
  * Refreshed every 10 seconds. Tapping a row opens the emoji picker, which
  * sends one reaction to that user's session(s).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FriendsSheet(
+fun FriendsScreen(
     client: SpinUsClient,
     myUserId: String,
-    onDismiss: () -> Unit,
     onOpenAlbum: (String) -> Unit = {},
     onOpenArtist: (String?, String) -> Unit = { _, _ -> },
-    onPlayTrack: (com.oniel.music.data.Track) -> Unit = {}
+    onPlayTrack: (com.oniel.music.data.Track) -> Unit = {},
+    onOpenGame: (String) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var sessions by remember { mutableStateOf<List<FriendSession>>(emptyList()) }
@@ -76,7 +78,24 @@ fun FriendsSheet(
     var showQr by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<com.oniel.music.data.Friend?>(null) }
     var reload by remember { mutableStateOf(0) }
+    var gamesData by remember { mutableStateOf<com.oniel.music.data.GamesOverview?>(null) }
+    var pickOpponent by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun challenge(friend: com.oniel.music.data.Friend) {
+        if (starting) return
+        starting = true
+        scope.launch {
+            try {
+                val g = client.newGame(friend.id)
+                onOpenGame(g.id)
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(context, "Couldn't start a game", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            starting = false
+        }
+    }
 
     // Friends, requests and recommendations; reloaded when something arrives.
     LaunchedEffect(reload, Inbox.version) {
@@ -86,7 +105,8 @@ fun FriendsSheet(
             recs = client.getRecommendations()
             // Opening Friends counts as seeing the recommendations.
             if (recs.any { !it.read }) client.markRecommendationsRead()
-            Inbox.unread = requests.incoming.size
+            gamesData = try { client.getGames() } catch (e: Exception) { gamesData }
+            Inbox.unread = client.unreadRecommendations()
         } catch (e: Exception) {
             // Keep what's shown.
         }
@@ -128,17 +148,20 @@ fun FriendsSheet(
 
     val scanner = rememberFriendScanner(client) { reload++ }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    run {
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .statusBarsPadding()
                 .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = bottomChromePadding()),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item {
+                Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.friends_title),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -151,6 +174,69 @@ fun FriendsSheet(
                     }
                     androidx.compose.material3.OutlinedButton(onClick = scanner) {
                         Text(stringResource(R.string.friend_scan))
+                    }
+                }
+            }
+
+            // ---- Guess the Song
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "\uD83C\uDFAE Guess the Song",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.Button(
+                        onClick = { pickOpponent = true },
+                        enabled = friends.isNotEmpty() && !starting
+                    ) { Text("New game") }
+                }
+                Text(
+                    "10 songs you both know, 5 seconds each. Fastest right answer wins the round.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val gameList = gamesData?.games.orEmpty()
+            val active = gameList.filter { it.status != "done" }
+            val finished = gameList.filter { it.status == "done" }.take(5)
+            items(active, key = { "g-" + it.id }) { g ->
+                GameRow(
+                    g = g,
+                    onOpen = { onOpenGame(g.id) },
+                    onDecline = if (g.status == "your-turn" && !g.iChallenged && g.myAnswered == 0) {
+                        { friendAction { client.declineGame(g.id) } }
+                    } else null
+                )
+            }
+            items(finished, key = { "gd-" + it.id }) { g -> GameRow(g = g, onOpen = { onOpenGame(g.id) }) }
+            val records = gamesData?.records.orEmpty()
+            if (records.isNotEmpty()) {
+                item {
+                    Text(
+                        "Records",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                items(records, key = { "r-" + it.friendId }) { r ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${r.wins}W  ${r.losses}L" + if (r.draws > 0) "  ${r.draws}D" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                r.wins > r.losses -> androidx.compose.ui.graphics.Color(0xFF66BB6A)
+                                r.wins < r.losses -> androidx.compose.ui.graphics.Color(0xFFEF5350)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        )
                     }
                 }
             }
@@ -236,6 +322,9 @@ fun FriendsSheet(
                     f.name,
                     subtitle = f.level?.let { stringResource(R.string.level_short, it, f.title.orEmpty()) }
                 ) {
+                    androidx.compose.material3.FilledTonalButton(onClick = { challenge(f) }, enabled = !starting) {
+                        Text("Play")
+                    }
                     TextButton(onClick = { removeTarget = f }) { Text(stringResource(R.string.friend_remove)) }
                 }
             }
@@ -262,6 +351,32 @@ fun FriendsSheet(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (pickOpponent) {
+        AlertDialog(
+            onDismissRequest = { pickOpponent = false },
+            title = { Text("Challenge a friend") },
+            text = {
+                Column {
+                    friends.forEach { f ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pickOpponent = false; challenge(f) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ListenerAvatar(userName = f.name, sizeDp = 32.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(f.name, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickOpponent = false }) { Text(stringResource(R.string.cancel)) } }
+        )
     }
 
     if (showAdd) AddFriendDialog(client = client, onDismiss = { showAdd = false; reload++ })
@@ -307,6 +422,51 @@ fun FriendsSheet(
             },
             onDismiss = { emojiTarget = null }
         )
+    }
+}
+
+@Composable
+private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onDecline: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ListenerAvatar(userName = g.opponentName, sizeDp = 40.dp)
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("vs ${g.opponentName}", style = MaterialTheme.typography.bodyLarge)
+            val line = when (g.status) {
+                "your-turn" -> if (g.myAnswered == 0) {
+                    if (g.iChallenged) "Ready to play" else "${g.opponentName} challenged you"
+                } else "Your turn · ${g.myAnswered}/${g.rounds}"
+                "waiting" -> "Waiting for ${g.opponentName} · ${g.theirAnswered}/${g.rounds}"
+                else -> when (g.result) {
+                    "win" -> "You won ${g.myScore}–${g.theirScore}"
+                    "loss" -> "You lost ${g.myScore}–${g.theirScore}"
+                    else -> "Draw ${g.myScore}–${g.theirScore}"
+                }
+            }
+            Text(
+                line,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (g.status == "your-turn") MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (onDecline != null) {
+            TextButton(onClick = onDecline) { Text(stringResource(R.string.friend_decline)) }
+        }
+        when (g.status) {
+            "your-turn" -> androidx.compose.material3.Button(onClick = onOpen) { Text("Play") }
+            "done" -> Text(
+                when (g.result) { "win" -> "\uD83C\uDFC6"; "loss" -> "\uD83D\uDE14"; else -> "\uD83E\uDD1D" },
+                fontSize = 22.sp
+            )
+            else -> {}
+        }
     }
 }
 

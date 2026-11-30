@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass
 
+from . import games
 from .library import Index, fold
 
 # (key, label, XP per unit). Tuned so a casual listener levels up every
@@ -24,6 +25,8 @@ SOURCES = [
     ("playlists", "Playlists made (3+ songs)", 50),
     ("friends", "Friends", 30),
     ("recommendations", "Recommendations sent", 20),
+    ("game_rounds", "Guess the Song rounds won", 10),
+    ("game_wins", "Guess the Song games won", 50),
 ]
 
 # Rank names, in order. Each title starts one level further after the
@@ -101,6 +104,8 @@ class Counts:
     playlists: int = 0
     friends: int = 0
     recommendations: int = 0
+    game_rounds: int = 0
+    game_wins: int = 0
 
 
 def count(db, idx: Index, user_id: str) -> Counts:
@@ -130,6 +135,7 @@ def count(db, idx: Index, user_id: str) -> Counts:
     c.playlists = sum(1 for p in db.playlists(user_id) if p["n"] >= 3)
     c.friends = len(db.friend_ids(user_id))
     c.recommendations = db.recommendations_sent(user_id)
+    c.game_rounds, c.game_wins = games.xp_counts(db, user_id)
     return c
 
 

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,6 +70,9 @@ private object Routes {
     const val ALBUM = "album/{albumId}"
     const val PLAYER = "player"
     const val STATS = "stats"
+    const val FRIENDS = "friends"
+    const val GAME = "game/{id}"
+    fun game(id: String) = "game/$id"
     const val PLAYLIST = "playlist?id={id}&name={name}"
     fun playlist(id: String, name: String) =
         "playlist?id=${android.net.Uri.encode(id)}&name=${android.net.Uri.encode(name)}"
@@ -155,6 +159,8 @@ fun OnielMusicApp() {
                 val res = when (kind) {
                     "recommendation" -> R.string.inbox_toast_rec
                     "friend-request" -> R.string.inbox_toast_request
+                    "game-challenge" -> R.string.inbox_toast_game_challenge
+                    "game-finished" -> R.string.inbox_toast_game_finished
                     else -> R.string.inbox_toast_accepted
                 }
                 android.widget.Toast.makeText(
@@ -243,7 +249,6 @@ fun OnielMusicApp() {
     val onPlayer = currentRoute == Routes.PLAYER
     val showMiniPlayer = player.currentTrack != null && !onPlayer
 
-    var showFriends by remember { mutableStateOf(false) }
     val openArtist: (String?, String) -> Unit = { id, name ->
         navController.navigate(Routes.artist(id, name))
     }
@@ -334,6 +339,27 @@ fun OnielMusicApp() {
                                 },
                                 label = { Text(stringResource(R.string.tab_search)) }
                             )
+                            NavigationBarItem(
+                                selected = currentRoute == Routes.FRIENDS,
+                                onClick = {
+                                    navController.navigate(Routes.FRIENDS) {
+                                        popUpTo(Routes.HOME)
+                                        launchSingleTop = true
+                                    }
+                                },
+                                icon = {
+                                    androidx.compose.material3.BadgedBox(badge = {
+                                        if (Inbox.unread > 0) {
+                                            androidx.compose.material3.Badge {
+                                                Text(if (Inbox.unread > 99) "99+" else Inbox.unread.toString())
+                                            }
+                                        }
+                                    }) {
+                                        Icon(imageVector = Icons.Filled.Person, contentDescription = null)
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.friends_title)) }
+                            )
                         }
                     }
                 }
@@ -363,7 +389,9 @@ fun OnielMusicApp() {
                                     onAlbumClick = { albumId ->
                                         navController.navigate(Routes.album(albumId))
                                     },
-                                    onOpenFriends = { showFriends = true },
+                                    onOpenFriends = {
+                                        navController.navigate(Routes.FRIENDS) { popUpTo(Routes.HOME); launchSingleTop = true }
+                                    },
                                     onOpenStats = { navController.navigate(Routes.STATS) },
                                     onOpenSettings = {
                                         navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
@@ -404,6 +432,28 @@ fun OnielMusicApp() {
                                     player = player,
                                     onBack = { navController.popBackStack() },
                                     onTrackPlayed = { navController.navigate(Routes.PLAYER) }
+                                )
+                            }
+                            composable(Routes.FRIENDS) {
+                                FriendsScreen(
+                                    client = client,
+                                    myUserId = savedAuth.userId,
+                                    onOpenAlbum = { id -> navController.navigate(Routes.album(id)) },
+                                    onOpenArtist = { id, name -> openArtist(id, name) },
+                                    onPlayTrack = { track -> player.playSingle(track); navController.navigate(Routes.PLAYER) },
+                                    onOpenGame = { id -> navController.navigate(Routes.game(id)) }
+                                )
+                            }
+                            composable(
+                                route = Routes.GAME,
+                                arguments = listOf(navArgument("id") { type = NavType.StringType })
+                            ) { entry ->
+                                GameScreen(
+                                    gameId = entry.arguments?.getString("id").orEmpty(),
+                                    client = client,
+                                    player = player,
+                                    onBack = { navController.popBackStack() },
+                                    onPlayTrack = { track -> player.playSingle(track); navController.navigate(Routes.PLAYER) }
                                 )
                             }
                             composable(Routes.SEARCH) {
@@ -529,16 +579,6 @@ fun OnielMusicApp() {
         }
     }
 
-    if (showFriends) {
-        FriendsSheet(
-            client = client,
-            myUserId = savedAuth.userId,
-            onDismiss = { showFriends = false },
-            onOpenAlbum = { id -> showFriends = false; navController.navigate(Routes.album(id)) },
-            onOpenArtist = { id, name -> showFriends = false; openArtist(id, name) },
-            onPlayTrack = { track -> player.playSingle(track); showFriends = false; navController.navigate(Routes.PLAYER) }
-        )
-    }
 }
 
 

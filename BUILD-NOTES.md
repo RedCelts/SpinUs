@@ -872,3 +872,10 @@ families by time of day. Tracks now carry `genres` + `year`
 ## v2.5.6 — Playlists open
 - Library → Playlists list now starts at the top (pager pages are top-aligned).
 - Tap a playlist to open it: cover, song count and length, Play / Shuffle, and its songs in order; tap a song to play the playlist from there.
+
+## v2.6.0 — Friends tab + Guess the Song (server 1.6.0)
+- Friends moved from the profile menu sheet to a 4th tab at the right of the navigation bar (badge = requests, recommendations and games waiting on you).
+- Guess the Song: challenge a friend (New game, or Play next to their name). The server picks 10 songs you both know (liked/played by both first, then songs either plays a lot, then anything either played). Each round: 3-2-1, a 5-second clip from a random spot in the middle of the song, then pick the title out of 4 (15 s limit). Turn-based: each plays the same 10 in their own time.
+- A round goes to the fastest right answer (+10 XP); the game to whoever won more rounds, then more right answers, then less total time (+50 XP). Both count toward listener levels.
+- Record (W/L/D) against each friend; finished games open as a review (play any of the songs).
+- Clips are cut on the server (the song id never reaches the phone); leaving mid-clip counts as out of time. Needs server 1.6.0 (ffmpeg, included in the Docker image).

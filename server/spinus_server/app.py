@@ -25,6 +25,7 @@ from . import __version__
 from .db import Database
 from . import levels
 from .autotag import AutoTagger
+from . import games
 from .artwork import ArtworkFetcher
 from .library import Library, TRACK_FIELDS, embedded_picture, file_tag, fold
 
@@ -123,6 +124,7 @@ class SpinUs:
     def __init__(self, config: Config):
         self.config = config
         self.db = Database(config.data / "spinus.db")
+        games.install(self.db)
         self.fetched = config.data / "fetched"
         self.library = Library(config.music, self.db, fetched_dir=self.fetched, custom_dir=config.data / "custom")
         self.autotag = AutoTagger(self.library, self.db, None, config.data, rebuild=self._rebuild_sync)
@@ -168,6 +170,12 @@ class SpinUs:
         r.add_get("/api/recommendations/unread", self.unread_recommendations)
         r.add_post("/api/recommendations/read", self.read_recommendations)
         r.add_delete("/api/recommendations/{id}", self.delete_recommendation)
+        r.add_get("/api/games", self.games_list)
+        r.add_post("/api/games", self.game_new)
+        r.add_get("/api/games/{id}", self.game_detail)
+        r.add_get("/api/games/{id}/clip/{round}", self.game_clip)
+        r.add_post("/api/games/{id}/answer", self.game_answer)
+        r.add_delete("/api/games/{id}", self.game_decline)
         r.add_get("/api/library/status", self.library_status)
         r.add_post("/api/library/scan", self.library_scan)
 
@@ -501,7 +509,8 @@ class SpinUs:
                 await self.presence.send(s.id, payload)
 
     def unread_total(self, user_id: str) -> int:
-        return self.db.unread_recommendations(user_id) + self.db.incoming_request_count(user_id)
+        return (self.db.unread_recommendations(user_id) + self.db.incoming_request_count(user_id)
+                + self.games_my_turn(user_id))
 
     async def _other(self, request) -> str:
         body = await request.json()
@@ -607,7 +616,9 @@ class SpinUs:
         """Badge count: unread recommendations + friend requests waiting for you."""
         uid = self.uid(request)
         recs, reqs = self.db.unread_recommendations(uid), self.db.incoming_request_count(uid)
-        return json_response({"count": recs + reqs, "recommendations": recs, "friendRequests": reqs})
+        turn = self.games_my_turn(uid)
+        return json_response({"count": recs + reqs + turn, "recommendations": recs, "friendRequests": reqs,
+                              "games": turn})
 
     async def read_recommendations(self, request):
         body = await request.json() if request.can_read_body else {}
@@ -959,6 +970,189 @@ class SpinUs:
         if not isinstance(body, dict):
             return json_response({"error": "expected a JSON object"}, status=400)
         self.db.put_pref(self.uid(request), request.match_info["key"], body)
+        return web.Response(status=204)
+
+    # ---- Guess the Song
+
+    def games_my_turn(self, uid: str) -> int:
+        return sum(1 for g in games.games_of(self.db, uid) if self._game_status(g, uid) == "your-turn")
+
+    @staticmethod
+    def _game_status(g: dict, uid: str) -> str:
+        if g.get("finished"):
+            return "done"
+        mine = sum(1 for i in range(len(g["rounds"])) if (uid, i) in g["answers"])
+        return "waiting" if mine == len(g["rounds"]) else "your-turn"
+
+    def _game_summary(self, g: dict, uid: str) -> dict:
+        other = g["player_b"] if g["player_a"] == uid else g["player_a"]
+        sc = games.score(g)
+        me, them = sc["players"][uid], sc["players"][other]
+        # Only rounds I've answered count toward what I can see of their score.
+        seen = [i for i in range(len(g["rounds"])) if (uid, i) in g["answers"]]
+        their_won = sum(1 for i in seen if games.round_winner(g, i) == other)
+        result = None
+        if sc["winner"] is not None:
+            result = "draw" if sc["winner"] == "" else "win" if sc["winner"] == uid else "loss"
+        return {
+            "id": g["id"], "opponent": {"id": other, "name": self.db.user_name(other) or "?"},
+            "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(g["created"])),
+            "rounds": len(g["rounds"]), "status": self._game_status(g, uid), "iChallenged": g["player_a"] == uid,
+            "myAnswered": me["answered"], "theirAnswered": them["answered"],
+            "myScore": me["won"], "theirScore": their_won, "result": result,
+        }
+
+    def _game_for(self, request) -> dict:
+        g = games.get(self.db, request.match_info["id"])
+        uid = self.uid(request)
+        if not g or uid not in (g["player_a"], g["player_b"]):
+            raise web.HTTPNotFound()
+        return g
+
+    async def _notify_game(self, user_id: str, kind: str, from_name: str, game_id: str):
+        payload = {"type": kind, "from": from_name, "gameId": game_id, "unread": self.unread_total(user_id)}
+        for s in list(self.presence.sessions.values()):
+            if s.user_id == user_id:
+                await self.presence.send(s.id, payload)
+
+    async def games_list(self, request):
+        uid = self.uid(request)
+        items, records = [], {}
+        for g in games.games_of(self.db, uid):
+            summary = self._game_summary(g, uid)
+            items.append(summary)
+            opp = summary["opponent"]
+            rec = records.setdefault(opp["id"], {"friendId": opp["id"], "name": opp["name"],
+                                                 "wins": 0, "losses": 0, "draws": 0})
+            if summary["result"] == "win":
+                rec["wins"] += 1
+            elif summary["result"] == "loss":
+                rec["losses"] += 1
+            elif summary["result"] == "draw":
+                rec["draws"] += 1
+        order = {"your-turn": 0, "waiting": 1, "done": 2}
+        items.sort(key=lambda i: order[i["status"]])
+        return json_response({"items": items[:60],
+                              "records": sorted(records.values(), key=lambda r: r["name"].casefold()),
+                              "myTurn": sum(1 for i in items if i["status"] == "your-turn")})
+
+    async def game_new(self, request):
+        body = await request.json()
+        me = request["auth"]
+        other = str(body.get("friendId", ""))
+        if other not in self.db.friend_ids(me["user_id"]):
+            return json_response({"error": "you can only challenge friends"}, status=400)
+        avoid = games.recent_tracks(self.db, me["user_id"], other)
+        rounds = games.pick_rounds(self.db, self.library.index, me["user_id"], other, avoid=avoid)
+        if not rounds:
+            return json_response({"error": "the library needs at least 4 songs"}, status=409)
+        gid = games.create(self.db, me["user_id"], other, rounds)
+        await self._notify_game(other, "game-challenge", me["user_name"], gid)
+        return json_response(self._game_summary(games.get(self.db, gid), me["user_id"]), status=201)
+
+    def _option_json(self, tid: str) -> dict:
+        t = self.library.index.tracks.get(tid)
+        if t is None:
+            return {"title": "?", "artist": ""}
+        return {"title": t.title, "artist": ", ".join(t.artists) or t.album_artist}
+
+    async def game_detail(self, request):
+        g = self._game_for(request)
+        uid = self.uid(request)
+        other = g["player_b"] if g["player_a"] == uid else g["player_a"]
+        rounds = []
+        for i, r in enumerate(g["rounds"]):
+            mine = g["answers"].get((uid, i))
+            item = {"index": i, "options": [self._option_json(o) for o in r["o"]], "answered": mine is not None}
+            if mine is not None:
+                # The answer, the song and their result only once you've answered.
+                item["mine"] = mine
+                item["answer"] = r["a"]
+                t = self.library.index.tracks.get(r["t"])
+                if t is not None:
+                    item["track"] = self.track_json(request, t)
+                theirs = g["answers"].get((other, i))
+                if theirs is not None:
+                    item["theirs"] = theirs
+                w = games.round_winner(g, i)
+                item["winner"] = None if w is None else "tie" if w == "" else "me" if w == uid else "them"
+            rounds.append(item)
+        return json_response({**self._game_summary(g, uid), "clipMs": games.CLIP_MS, "maxMs": games.MAX_MS,
+                              "items": rounds})
+
+    async def game_clip(self, request):
+        g = self._game_for(request)
+        try:
+            n = int(request.match_info["round"])
+            r = g["rounds"][n]
+        except (ValueError, IndexError):
+            raise web.HTTPNotFound()
+        t = self.library.index.tracks.get(r["t"])
+        if t is None or not t.path.is_file():
+            raise web.HTTPNotFound()
+        if not self.config.ffmpeg:
+            return json_response({"error": "games need ffmpeg on the server"}, status=415)
+        clips = self.cache / "clips"
+        clips.mkdir(parents=True, exist_ok=True)
+        path = clips / f"{g['id']}-{n}.mp3"
+        if not path.is_file():
+            # Cut just the 5 seconds (the song id never reaches the phone).
+            proc = await asyncio.create_subprocess_exec(
+                self.config.ffmpeg, "-nostdin", "-loglevel", "error", "-ss", f"{r['s'] / 1000:.3f}",
+                "-t", f"{games.CLIP_MS / 1000:.3f}", "-i", str(t.path), "-map", "0:a:0", "-vn",
+                "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", "pipe:1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            data, _ = await proc.communicate()
+            if proc.returncode != 0 or not data:
+                return json_response({"error": "couldn't cut the clip"}, status=500)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        return web.FileResponse(path, headers={"Content-Type": "audio/mpeg", "Cache-Control": "private, no-store"})
+
+    async def game_answer(self, request):
+        g = self._game_for(request)
+        me = request["auth"]
+        uid = me["user_id"]
+        body = await request.json()
+        try:
+            n = int(body.get("round"))
+            choice = int(body.get("choice", -1))
+            ms = int(body.get("ms", games.MAX_MS))
+        except (TypeError, ValueError):
+            return json_response({"error": "round, choice and ms are numbers"}, status=400)
+        if not 0 <= n < len(g["rounds"]):
+            raise web.HTTPNotFound()
+        was_done = bool(g.get("finished"))
+        a = games.answer(self.db, g, uid, n, choice, ms)
+        if a is None:
+            return json_response({"error": "already answered"}, status=409)
+        other = g["player_b"] if g["player_a"] == uid else g["player_a"]
+        if g.get("finished") and not was_done:
+            self._level_cache.pop(uid, None)
+            self._level_cache.pop(other, None)
+            for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):
+                f.unlink(missing_ok=True)
+            await self._notify_game(other, "game-finished", me["user_name"], g["id"])
+        theirs = g["answers"].get((other, n))
+        w = games.round_winner(g, n)
+        t = self.library.index.tracks.get(g["rounds"][n]["t"])
+        return json_response({
+            **a, "answer": g["rounds"][n]["a"], "track": self.track_json(request, t) if t else None,
+            "theirs": theirs, "winner": None if w is None else "tie" if w == "" else "me" if w == uid else "them",
+            "finished": bool(g.get("finished")),
+        })
+
+    async def game_decline(self, request):
+        """Decline a challenge you haven't started (finished games stay for the records)."""
+        g = self._game_for(request)
+        uid = self.uid(request)
+        started = any(u == uid for (u, _) in g["answers"])
+        if g.get("finished") or g["player_a"] == uid or started:
+            return json_response({"error": "only a challenge you haven't started can be declined"}, status=409)
+        games.delete(self.db, g["id"])
+        for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):
+            f.unlink(missing_ok=True)
         return web.Response(status=204)
 
     # ---- streaming

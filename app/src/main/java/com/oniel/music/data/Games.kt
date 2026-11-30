@@ -1,0 +1,51 @@
+package com.oniel.music.data
+
+/** Guess the Song: one game against a friend, as the list shows it. */
+data class GameSummary(
+    val id: String,
+    val opponentId: String,
+    val opponentName: String,
+    val rounds: Int,
+    /** "your-turn", "waiting" (you're done, they aren't) or "done". */
+    val status: String,
+    val iChallenged: Boolean,
+    val myAnswered: Int,
+    val theirAnswered: Int,
+    val myScore: Int,
+    val theirScore: Int,
+    /** "win", "loss", "draw" once both finished, else null. */
+    val result: String?
+)
+
+/** Wins / losses / draws against one friend. */
+data class GameRecord(val friendId: String, val name: String, val wins: Int, val losses: Int, val draws: Int)
+
+data class GamesOverview(val games: List<GameSummary>, val records: List<GameRecord>, val myTurn: Int)
+
+data class GameOption(val title: String, val artist: String)
+
+data class GameAnswer(val choice: Int, val ms: Int, val correct: Boolean)
+
+data class GameRound(
+    val index: Int,
+    val options: List<GameOption>,
+    val answered: Boolean,
+    val mine: GameAnswer?,
+    /** Right option (only once you've answered). */
+    val answer: Int?,
+    val track: Track?,
+    val theirs: GameAnswer?,
+    /** "me", "them", "tie" or null (not decided yet / nobody right). */
+    val winner: String?
+)
+
+data class GameDetail(val summary: GameSummary, val clipMs: Int, val maxMs: Int, val rounds: List<GameRound>)
+
+data class GameAnswerResult(
+    val mine: GameAnswer,
+    val answer: Int,
+    val track: Track?,
+    val theirs: GameAnswer?,
+    val winner: String?,
+    val finished: Boolean
+)

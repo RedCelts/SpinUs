@@ -537,7 +537,7 @@ class SpinUsClient(
             val msg = JSONObject(text)
             when (msg.optString("type")) {
                 "hello" -> msg.optStringOrNull("sessionId")?.let { sessionId = it }
-                "recommendation", "friend-request", "friend-accepted" ->
+                "recommendation", "friend-request", "friend-accepted", "game-challenge", "game-finished" ->
                     onInbox?.invoke(msg.optString("type"), msg.optString("from"), msg.optInt("unread", 0))
                 "message" -> {
                     val header = msg.optString("header")
@@ -750,6 +750,106 @@ class SpinUsClient(
             put("playedToCompletion", playedToCompletion)
         }
         executeRaw(authedRequest("/api/sessions/stopped").post(body.json()).build(), "report stopped")
+    }
+
+    // ---- Guess the Song ----
+
+    private fun JSONObject.toGameSummary(): GameSummary {
+        val opp = optJSONObject("opponent") ?: JSONObject()
+        return GameSummary(
+            id = getString("id"), opponentId = opp.optString("id"), opponentName = opp.optString("name"),
+            rounds = optInt("rounds"), status = optString("status"), iChallenged = optBoolean("iChallenged"),
+            myAnswered = optInt("myAnswered"), theirAnswered = optInt("theirAnswered"),
+            myScore = optInt("myScore"), theirScore = optInt("theirScore"), result = optStringOrNull("result")
+        )
+    }
+
+    private fun JSONObject?.toGameAnswer(): GameAnswer? =
+        this?.let { GameAnswer(it.optInt("choice", -1), it.optInt("ms"), it.optBoolean("correct")) }
+
+    private fun JSONObject?.toTrackOrNull(): Track? =
+        this?.let { JSONArray().put(it).toTrackList().firstOrNull() }
+
+    /** Your games (your turn first), and your record against each friend. */
+    suspend fun getGames(): GamesOverview {
+        val j = getJson("/api/games", "games")
+        val items = j.optJSONArray("items") ?: JSONArray()
+        val recs = j.optJSONArray("records") ?: JSONArray()
+        return GamesOverview(
+            games = (0 until items.length()).map { items.getJSONObject(it).toGameSummary() },
+            records = (0 until recs.length()).map { i ->
+                recs.getJSONObject(i).let {
+                    GameRecord(it.optString("friendId"), it.optString("name"), it.optInt("wins"),
+                        it.optInt("losses"), it.optInt("draws"))
+                }
+            },
+            myTurn = j.optInt("myTurn")
+        )
+    }
+
+    /** Challenge a friend: the server picks the songs. */
+    suspend fun newGame(friendId: String): GameSummary {
+        val body = JSONObject().put("friendId", friendId)
+        val res = executeRaw(authedRequest("/api/games").post(body.json()).build(), "new game")
+            ?: throw IOException("new game failed")
+        return JSONObject(res).toGameSummary()
+    }
+
+    suspend fun getGame(id: String): GameDetail {
+        val j = getJson("/api/games/$id", "game")
+        val arr = j.optJSONArray("items") ?: JSONArray()
+        return GameDetail(
+            summary = j.toGameSummary(),
+            clipMs = j.optInt("clipMs", 5000),
+            maxMs = j.optInt("maxMs", 15000),
+            rounds = (0 until arr.length()).map { i ->
+                val r = arr.getJSONObject(i)
+                val opts = r.optJSONArray("options") ?: JSONArray()
+                GameRound(
+                    index = r.optInt("index", i),
+                    options = (0 until opts.length()).map { k ->
+                        opts.getJSONObject(k).let { GameOption(it.optString("title"), it.optString("artist")) }
+                    },
+                    answered = r.optBoolean("answered"),
+                    mine = r.optJSONObject("mine").toGameAnswer(),
+                    answer = if (r.has("answer")) r.optInt("answer") else null,
+                    track = r.optJSONObject("track").toTrackOrNull(),
+                    theirs = r.optJSONObject("theirs").toGameAnswer(),
+                    winner = r.optStringOrNull("winner")
+                )
+            }
+        )
+    }
+
+    /** Download one round's 5-second clip to [dest] (through Tailscale if that's how the server is reached). */
+    suspend fun downloadGameClip(gameId: String, round: Int, dest: java.io.File) = withContext(Dispatchers.IO) {
+        http.newCall(authedRequest("/api/games/$gameId/clip/$round").get().build()).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("clip failed: HTTP ${res.code}")
+            val tmp = java.io.File(dest.path + ".part")
+            res.body!!.byteStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            tmp.renameTo(dest)
+        }
+    }
+
+    /** Answer a round ([choice] -1 = ran out of time). */
+    suspend fun answerGame(gameId: String, round: Int, choice: Int, ms: Long): GameAnswerResult {
+        val body = JSONObject().put("round", round).put("choice", choice).put("ms", ms)
+        val res = executeRaw(authedRequest("/api/games/$gameId/answer").post(body.json()).build(), "answer")
+            ?: throw IOException("answer failed")
+        val j = JSONObject(res)
+        return GameAnswerResult(
+            mine = GameAnswer(j.optInt("choice", -1), j.optInt("ms"), j.optBoolean("correct")),
+            answer = j.optInt("answer"),
+            track = j.optJSONObject("track").toTrackOrNull(),
+            theirs = j.optJSONObject("theirs").toGameAnswer(),
+            winner = j.optStringOrNull("winner"),
+            finished = j.optBoolean("finished")
+        )
+    }
+
+    /** Decline a challenge you haven't started. */
+    suspend fun declineGame(gameId: String) {
+        executeRaw(authedRequest("/api/games/$gameId").delete().build(), "decline")
     }
 
     // ---- Internals ----
