@@ -24,6 +24,7 @@ from aiohttp import web, WSMsgType
 from . import __version__
 from .db import Database
 from . import levels
+from .autotag import AutoTagger
 from .artwork import ArtworkFetcher
 from .library import Library, TRACK_FIELDS, embedded_picture, file_tag, fold
 
@@ -124,8 +125,10 @@ class SpinUs:
         self.db = Database(config.data / "spinus.db")
         self.fetched = config.data / "fetched"
         self.library = Library(config.music, self.db, fetched_dir=self.fetched, custom_dir=config.data / "custom")
+        self.autotag = AutoTagger(self.library, self.db, None, config.data, rebuild=self._rebuild_sync)
         self.fetcher = ArtworkFetcher(self.library, self.fetched,
                                       artwork=config.fetch_artwork, lyrics=config.fetch_lyrics)
+        self.autotag.fetcher = self.fetcher
         self.presence = Presence()
         self.cache = config.data / "cache"
         (self.cache / "img").mkdir(parents=True, exist_ok=True)
@@ -194,6 +197,10 @@ class SpinUs:
 
         r.add_get("/api/admin/meta", self.meta_search)
         r.add_get("/api/admin/meta/suggest", self.meta_suggest)
+        r.add_get("/api/admin/autofix", self.autofix_status)
+        r.add_post("/api/admin/autofix", self.autofix_start)
+        r.add_delete("/api/admin/autofix", self.autofix_stop)
+        r.add_post("/api/admin/autofix/undo", self.autofix_undo)
         r.add_get("/api/admin/meta/{kind}/{id}", self.meta_get)
         r.add_put("/api/admin/meta/{kind}/{id}", self.meta_put)
         r.add_delete("/api/admin/meta/{kind}/{id}", self.meta_reset)
@@ -233,6 +240,7 @@ class SpinUs:
 
     async def _cleanup(self, app):
         self.fetcher.stop = True
+        self.autotag.stop = True
         if self._scan_task:
             self._scan_task.cancel()
         for s in self.presence.sessions.values():
@@ -1158,7 +1166,7 @@ class SpinUs:
                 "fields": {"title": o.title, "artists": o.artists, "albumArtist": o.album_artist, "album": o.album,
                            "track": o.track, "disc": o.disc, "genres": o.genres, "year": o.year},
                 "original": {k: meta.get(k) for k in TRACK_FIELDS},
-                "editedFields": sorted(e),
+                "editedFields": sorted(k for k in e if k != "_auto"), "autoFields": e.get("_auto", []),
                 "file": o.path.relative_to(lib.root).as_posix(), "albumId": o.album_id,
                 "lyrics": text, "lyricsSource": source,
                 "customLyrics": lib.custom_file("lyrics", o.id) is not None,
@@ -1170,7 +1178,8 @@ class SpinUs:
             out.update({
                 "fields": {"name": o.name, "year": o.year, "genres": o.genres, "label": o.label,
                            "review": e.get("review") or review},
-                "original": {**o.original, "review": review}, "editedFields": sorted(e),
+                "original": {**o.original, "review": review}, "editedFields": sorted(k for k in e if k != "_auto"),
+                "autoFields": e.get("_auto", []),
                 "artist": o.artist, "artistId": o.artist_id, "trackCount": len(o.track_ids),
                 "customPicture": lib.custom_file("album", o.id) is not None,
                 "canUploadPicture": True,
@@ -1179,7 +1188,8 @@ class SpinUs:
             bio = lib.nfo_text(o.folder, "artist.nfo", ("biography", "plot", "outline"))
             out.update({
                 "fields": {"name": o.name, "bio": e.get("bio") or bio},
-                "original": {**o.original, "bio": bio}, "editedFields": sorted(e),
+                "original": {**o.original, "bio": bio}, "editedFields": sorted(k for k in e if k != "_auto"),
+                "autoFields": e.get("_auto", []),
                 "customPicture": lib.custom_file("artist", o.id) is not None,
                 "customBackdrop": lib.custom_file("backdrop", o.id) is not None,
                 "backdropTag": file_tag(o.backdrop_files[0]) if o.backdrop_files else None,
@@ -1187,11 +1197,55 @@ class SpinUs:
             })
         return out
 
+    def _rebuild_sync(self):
+        self.library.rebuild()
+        self.fetcher.apply_existing()
+
     async def _rebuild(self):
-        def run():
-            self.library.rebuild()
-            self.fetcher.apply_existing()
-        await asyncio.get_running_loop().run_in_executor(None, run)
+        await asyncio.get_running_loop().run_in_executor(None, self._rebuild_sync)
+
+    # ---- auto-fix (whole library, from the web page)
+
+    def _autofix_json(self) -> dict:
+        a = self.autotag
+        return {"running": a.running, "progress": a.progress or None, "lastRun": a.last_run or None,
+                "options": a.options, "stopping": a.running and a.stop}
+
+    async def autofix_status(self, request):
+        self.require_admin(request)
+        return json_response(self._autofix_json())
+
+    async def autofix_start(self, request):
+        self.require_admin(request)
+        if not self.autotag.running:
+            try:
+                options = await request.json()
+            except Exception:
+                options = {}
+            self.autotag.running = True  # claimed before the thread starts
+            self.autotag.progress = {"done": 0, "total": 0, "current": None, "starting": True}
+
+            async def go():
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, self.autotag.run, options, True)
+                except Exception:
+                    log.exception("auto-fix failed")
+                    self.autotag.running = False
+            asyncio.get_running_loop().create_task(go())
+            await asyncio.sleep(0)
+        return json_response(self._autofix_json(), status=202)
+
+    async def autofix_stop(self, request):
+        self.require_admin(request)
+        self.autotag.stop = True
+        return json_response(self._autofix_json())
+
+    async def autofix_undo(self, request):
+        self.require_admin(request)
+        if self.autotag.running:
+            return json_response({"error": "Wait for the auto-fix to finish or stop it first."}, status=409)
+        n = await asyncio.get_running_loop().run_in_executor(None, self.autotag.undo)
+        return json_response({"undone": n, **self._autofix_json()})
 
     def _reload(self, kind: str, item_id: str) -> dict:
         idx = self.library.index
@@ -1235,6 +1289,7 @@ class SpinUs:
                    "artist": ("name", "bio")}[kind]
         ekind = self.KINDS[kind]
         e = dict(self.db.get_edit(ekind, o.id))
+        before = dict(e)
         for f in allowed:
             if f not in fields:
                 continue
@@ -1245,6 +1300,12 @@ class SpinUs:
                 e.pop(f, None)  # back to what the file says
             else:
                 e[f] = v
+        # A field changed here becomes the person's own (no longer "auto").
+        auto = [f for f in e.get("_auto", []) if f in e and e[f] == before.get(f)]
+        if auto:
+            e["_auto"] = auto
+        else:
+            e.pop("_auto", None)
         self.db.set_edit(ekind, o.id, e)
         await self._rebuild()
         return json_response(self._reload(kind, o.id))

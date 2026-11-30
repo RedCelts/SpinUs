@@ -706,3 +706,113 @@ async def test_metadata_suggestions(client):
     assert {"Test Artist", "Guest", "Other Band"} <= set(s["artists"])
     assert {"First Album", "Second Album"} <= set(s["albums"])
     assert {"Worship", "Gospel", "Rock"} <= set(s["genres"])
+
+
+async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
+    import io as _io
+    import urllib.error
+    import urllib.parse as up
+    import spinus_server.autotag as at
+    at.GAP = {k: 0 for k in at.GAP}
+    buf = _io.BytesIO()
+    Image.effect_noise((640, 640), 60).convert("RGB").save(buf, "JPEG")
+    jpeg = buf.getvalue()
+    D = lambda x: json.dumps(x).encode()
+
+    def fake_get(url, timeout=10):
+        q = up.unquote_plus(url)
+        if url.startswith("https://img/"):
+            return jpeg
+        if "/search/artist" in url:
+            if "Test Artist" in q:
+                return D({"data": [{"name": "Test Artíst", "picture_xl": "https://img/ta"}]})
+            if "Other Band" in q:
+                return D({"data": [{"name": "Other Band", "picture_xl": "https://img/ob"}]})
+            return D({"data": []})
+        if "theaudiodb" in url:
+            if "Other Band" in q:
+                return D({"artists": [{"strArtist": "Other Band", "strBiography": "English bio of the band.",
+                                       "strBiographyES": "Biografía de la banda en español.",
+                                       "strArtistThumb": "https://img/obthumb", "strArtistFanart": "https://img/obfan"}]})
+            return D({"artists": None})
+        if "wikipedia.org" in url:
+            raise urllib.error.HTTPError(url, 404, "nope", None, None)
+        if "/search/album" in url:
+            if "First Album" in q:
+                return D({"data": [{"id": 1, "title": "First Album", "artist": {"name": "Test Artist"}, "nb_tracks": 3}]})
+            return D({"data": []})
+        if url.endswith("/album/1"):
+            return D({"id": 1, "title": "First Álbum", "release_date": "2020-03-01", "label": "Label X",
+                      "genres": {"data": [{"name": "Christian"}]}, "cover_xl": "https://img/fa"})
+        if "/album/1/tracks" in url:
+            return D({"data": [{"title": "Synced Sóng", "title_short": "Synced Sóng", "track_position": 1, "disk_number": 1},
+                               {"title": "Plain Song", "title_short": "Plain Song", "track_position": 5, "disk_number": 1},
+                               {"title": "No Lyrics Song", "title_short": "No Lyrics Song", "track_position": 3, "disk_number": 1}]})
+        if "/search/track" in url:
+            if "Loose Single" in q:
+                return D({"data": [{"title": "Loose Single (feat. X)", "title_short": "Loose Single",
+                                    "artist": {"name": "Solo Person"}, "album": {"id": 77, "cover_xl": "https://img/ls"}}]})
+            return D({"data": []})
+        if url.endswith("/album/77"):
+            return D({"release_date": "2019-01-01", "genres": {"data": [{"name": "Pop"}]}})
+        raise AssertionError("unexpected " + url)
+
+    server = SpinUs(Config(music=music, data=tmp_path / "data", rescan_minutes=0, fetch_artwork=False,
+                           fetch_lyrics=False, ffmpeg=FFMPEG))
+    server.autotag.get = fake_get
+    c = await aiohttp_client(server.make_app())
+    h, _ = await login(c)
+    while not server.library.index.tracks:
+        await asyncio.sleep(0.05)
+    tracks = {t["title"]: t for t in (await j(c, "/api/tracks", h))["items"]}
+    nl = tracks["No Lyrics Song"]["id"]
+    await j(c, f"/api/admin/meta/song/{nl}", h, method="PUT", body={"fields": {"track": 9}})  # by hand: kept
+
+    r = await j(c, "/api/admin/autofix", h, 202, "POST", {"bioLanguage": "es"})
+    assert r["running"]
+    for _ in range(400):
+        s = await j(c, "/api/admin/autofix", h)
+        if not s["running"]:
+            break
+        await asyncio.sleep(0.05)
+    last = s["lastRun"]
+    assert last["errors"] == 0 and last["changes"] > 0, last
+
+    tracks = {t["id"]: t for t in (await j(c, "/api/tracks", h))["items"]}
+    by_title = {t["title"]: t for t in tracks.values()}
+    assert "Synced Sóng" in by_title and by_title["Plain Song"]["trackNumber"] == 5
+    assert tracks[nl]["trackNumber"] == 9  # hand edit wins
+    assert by_title["Loose Single"]["year"] == 2019  # "(feat. X)" not added
+    alb = next(a for a in (await j(c, "/api/albums", h))["items"] if a["name"] == "First Álbum")
+    assert alb["year"] == 2020 and alb["genres"] == ["Worship"]  # genres only filled when missing
+    arts = {a["name"]: a for a in (await j(c, "/api/artists", h))["items"]}
+    assert "Test Artíst" in arts and "Other Band" in arts
+    ob = arts["Other Band"]["id"]
+    assert (await j(c, f"/api/items/{ob}", h))["overview"].startswith("Biografía")
+    d = await j(c, f"/api/admin/meta/artist/{ob}", h)
+    assert d["autoFields"] == ["bio"] and d["backdropTag"] and d["imageTag"]
+    assert (await j(c, f"/api/items/{arts['Test Artíst']['id']}", h))["overview"] == "A test & artist."
+    d = await j(c, f"/api/admin/meta/song/{nl}", h)
+    assert "track" not in d["autoFields"] and "track" in d["editedFields"]
+
+    # Second run skips what was checked.
+    await j(c, "/api/admin/autofix", h, 202, "POST", {})
+    while (await j(c, "/api/admin/autofix", h))["running"]:
+        await asyncio.sleep(0.05)
+    assert (await j(c, "/api/admin/autofix", h))["lastRun"]["changes"] == 0
+
+    # Undo: auto fixes gone, hand edit stays.
+    r = await j(c, "/api/admin/autofix/undo", h, 200, "POST")
+    assert r["undone"] > 0
+    titles = {t["title"]: t for t in (await j(c, "/api/tracks", h))["items"]}
+    assert "Synced Song" in titles and titles["No Lyrics Song"]["trackNumber"] == 9
+    assert "Test Artist" in {a["name"] for a in (await j(c, "/api/artists", h))["items"]}
+
+
+def test_autofix_spelling_rules():
+    from spinus_server.autotag import spelling_fix
+    assert spelling_fix("Generacion", "Generación") == "Generación"
+    assert spelling_fix("marcos witt", "Marcos Witt") == "Marcos Witt"
+    assert spelling_fix("Mi Album", "Mi Album (Deluxe Edition)") is None  # no edition added
+    assert spelling_fix("Barak Feat. Christine D'Clario", "Barak") is None  # different artist credit
+    assert spelling_fix("Hosanna", "Grace") is None

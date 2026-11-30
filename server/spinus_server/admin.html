@@ -61,6 +61,8 @@
   .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:0 10px; }
   textarea { font:inherit; background:#111116; color:var(--fg); width:100%; border:1px solid var(--line); border-radius:9px; padding:9px 12px; resize:vertical; }
   textarea.mono { font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; min-height:260px; }
+  #afList label.chk { white-space:normal; align-items:flex-start; font-size:14px; }
+  #afList label.chk input { margin-top:3px; }
   .ok { color:#6fdc9a; min-height:1.2em; margin:6px 0 0; }
   a.link { color:var(--accent); cursor:pointer; text-decoration:none; }
   .field { position:relative; }
@@ -98,6 +100,37 @@
   </section>
 
   <div id="metaView" hidden>
+    <section class="card" id="afCard">
+      <h2 style="margin:0 0 4px">Auto-fix metadata</h2>
+      <p class="sub" style="margin:0 0 10px;font-size:13px">Looks up every artist, album and single online (Deezer, TheAudioDB, Wikipedia),
+        fixes misspelled names and wrong info, and fills in genres, biographies and pictures.
+        Your music files aren't changed, your own edits are never overwritten, and it can all be undone.</p>
+      <details id="afOpts" style="margin-bottom:10px">
+        <summary style="cursor:pointer;color:var(--dim);font-size:14px">Options</summary>
+        <div id="afList" style="display:grid;gap:7px;margin-top:10px">
+          <label class="chk"><input type="checkbox" data-o="names" checked> Fix spelling of artist, album and song names</label>
+          <label class="chk"><input type="checkbox" data-o="details" checked> Fix years, track &amp; disc numbers, labels</label>
+          <label class="chk"><input type="checkbox" data-o="genres" checked> Fill in missing genres</label>
+          <label class="chk" style="margin-left:22px"><input type="checkbox" data-o="replaceGenres"> Also replace genres I already have</label>
+          <label class="chk"><input type="checkbox" data-o="bios" checked> Fill in missing biographies in
+            <select id="afLang" style="width:auto;margin:0;padding:3px 6px"><option value="es">Español</option><option value="en">English</option></select></label>
+          <label class="chk"><input type="checkbox" data-o="pictures" checked> Fill in missing album covers, artist photos, backdrops</label>
+          <label class="chk" style="margin-left:22px;white-space:normal"><input type="checkbox" data-o="replacePictures"> Also replace pictures I already have (never ones I uploaded)</label>
+          <label class="chk" style="white-space:normal"><input type="checkbox" data-o="redo"> Check everything again, including items checked before</label>
+        </div>
+      </details>
+      <div id="afRun">
+        <div class="bar" style="margin:6px 0 6px"><div id="afBar"></div></div>
+        <p class="sub" id="afPct" style="margin:0;font-size:13px"></p>
+        <p class="sub" id="afNow" style="margin:2px 0 0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></p>
+      </div>
+      <p class="sub" id="afLast" style="margin:6px 0 0;font-size:13px"></p>
+      <div class="btns">
+        <button id="afGo">Auto-fix everything</button>
+        <button class="ghost" id="afStop" hidden>Stop</button>
+        <button class="ghost" id="afUndo" hidden>Undo all auto-fixes</button>
+      </div>
+    </section>
     <section class="card" id="metaList">
       <div class="seg" id="metaKinds">
         <button class="on" data-k="song">Songs</button><button data-k="album">Albums</button><button data-k="artist">Artists</button>
@@ -266,6 +299,61 @@ function showFetch(st) {
 }
 
 
+
+// ---------------------------------------------------------------- auto-fix
+let afTimer = null, afWasRunning = false, afOptsSet = false;
+const KLABEL = { artist: "Artist", album: "Album", single: "Single" };
+function afShow(st) {
+  if (!afOptsSet && st.options) {
+    afOptsSet = true;
+    document.querySelectorAll("#afOpts [data-o]").forEach(c => { if (c.dataset.o !== "redo" && c.dataset.o in st.options) c.checked = !!st.options[c.dataset.o]; });
+    if (st.options.bioLanguage) $("afLang").value = st.options.bioLanguage;
+  }
+  const p = st.progress;
+  $("afRun").hidden = !st.running;
+  $("afGo").hidden = st.running; $("afStop").hidden = !st.running;
+  $("afStop").disabled = !!st.stopping; $("afStop").textContent = st.stopping ? "Stopping…" : "Stop";
+  $("afOpts").querySelectorAll("input,select").forEach(i => i.disabled = st.running);
+  if (st.running && p) {
+    const pct = p.total ? Math.floor(100 * p.done / p.total) : 0;
+    $("afBar").style.width = pct + "%";
+    $("afPct").textContent = p.total ? p.done.toLocaleString() + " / " + p.total.toLocaleString() + " · " + pct + "%" + eta(p)
+                                     : "Starting…";
+    const kinds = Object.entries(p.byKind || {}).map(([k, v]) => KLABEL[k] + "s " + v.done + "/" + v.total).join(" · ");
+    const now = p.paused ? "Paused: " + p.paused.reason
+              : p.current ? KLABEL[p.current.kind] + ": " + p.current.name : "";
+    $("afNow").textContent = [now, (p.changes || 0) + ((p.changes === 1) ? " fix" : " fixes"), kinds].filter(Boolean).join(" · ");
+  }
+  const l = st.lastRun;
+  if (!st.running && l) {
+    const mins = Math.max(1, Math.round(l.seconds / 60));
+    $("afLast").textContent = (l.stopped ? "Stopped" : "Last run") + ": " + l.changes.toLocaleString() + (l.changes === 1 ? " fix · " : " fixes · ")
+      + l.matched + " found online · " + l.notFound + " not found" + (l.errors ? " · " + l.errors + " failed (tried again next run)" : "")
+      + " · " + mins + " min";
+  } else $("afLast").textContent = "";
+  $("afUndo").hidden = st.running || !l;
+  if (afWasRunning && !st.running) { suggest = null; metaSearch(); }
+  afWasRunning = st.running;
+  clearTimeout(afTimer);
+  if (st.running) afTimer = setTimeout(afPoll, 1500);
+}
+async function afPoll() { try { afShow(await api("/api/admin/autofix")); } catch (e) {} }
+$("afGo").onclick = async () => {
+  const o = { bioLanguage: $("afLang").value };
+  document.querySelectorAll("#afOpts [data-o]").forEach(c => o[c.dataset.o] = c.checked);
+  $("afGo").disabled = true;
+  try { afShow(await api("/api/admin/autofix", { method: "POST", body: JSON.stringify(o) })); }
+  catch (e) { alert(e.message); }
+  $("afGo").disabled = false;
+  document.querySelector('#afOpts [data-o="redo"]').checked = false;
+};
+$("afStop").onclick = async () => { try { afShow(await api("/api/admin/autofix", { method: "DELETE" })); } catch (e) {} };
+$("afUndo").onclick = async () => {
+  if (!confirm("Undo every automatic fix? Your own edits and uploads stay.")) return;
+  try { const r = await api("/api/admin/autofix/undo", { method: "POST" }); afShow(r); $("afLast").textContent = r.undone + " fixes undone."; suggest = null; metaSearch(); }
+  catch (e) { alert(e.message); }
+};
+
 // ---------------------------------------------------------------- metadata editor
 let currentTab = "server";
 try { currentTab = sessionStorage.getItem("spinus-tab") || "server"; } catch (e) {}
@@ -275,7 +363,7 @@ function showTab(t) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   $("app").hidden = t !== "server"; $("metaView").hidden = t !== "meta";
   document.querySelector("main").classList.toggle("wide", t === "meta");
-  if (t === "meta" && !metaLoaded) { metaLoaded = true; metaSearch(); }
+  if (t === "meta" && !metaLoaded) { metaLoaded = true; metaSearch(); afPoll(); }
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
@@ -458,7 +546,8 @@ function renderEditor(kind, d) {
       el("label", {}, el("span", { textContent: label }), el("span", { textContent: type === "list" ? "separate with ;" : "" })), inp);
     const orig = d.original ? d.original[k] : undefined;
     if (d.editedFields.includes(k)) {
-      const o = el("div", { className: "orig", textContent: "Edited · in the file: " + (show(orig, type) || "(empty)") });
+      const how = (d.autoFields || []).includes(k) ? "Auto-fixed" : "Edited";
+      const o = el("div", { className: "orig", textContent: how + " · in the file: " + (show(orig, type) || "(empty)") });
       o.append(el("a", { textContent: "Undo", onclick: () => { inp.value = show(orig, type); } }));
       f.append(o);
     }

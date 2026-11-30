@@ -622,6 +622,10 @@ class Library:
                 idx.artist_by_name.setdefault(art.folded, art.id)
             if c := self.custom_file("artist", art.id):
                 art.image_tag = file_tag(c)
+            if not art.backdrop_files and self.fetched_dir is not None:
+                fb = self.fetched_dir / f"backdrop-{art.id}.jpg"
+                if fb.is_file():
+                    art.backdrop_files = [fb]
             if c := self.custom_file("backdrop", art.id):
                 art.backdrop_files = [c, *art.backdrop_files]
         # Carry renamed artists into the songs and albums that show them.
