@@ -724,23 +724,38 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
         if url.startswith("https://img/"):
             return jpeg
         if "/search/artist" in url:
-            if "Test Artist" in q:
-                return D({"data": [{"name": "Test Artíst", "picture_xl": "https://img/ta"}]})
+            if "Test Art" in q:  # an impostor with the same name comes first
+                return D({"data": [{"id": 11, "name": "Test Artist", "nb_fan": 999, "picture_xl": "https://img/wrong"},
+                                   {"id": 10, "name": "Test Artíst", "nb_fan": 5, "picture_xl": "https://img/ta"}]})
             if "Other Band" in q:
-                return D({"data": [{"name": "Other Band", "picture_xl": "https://img/ob"}]})
+                return D({"data": [{"id": 20, "name": "Other Band", "picture_xl": "https://img/ob"}]})
+            if "Solo Person" in q:
+                return D({"data": [{"id": 40, "name": "Solo Person"}]})
+            if "Guest" in q:
+                return D({"data": [{"id": 50, "name": "Guest", "picture_xl": "https://img/wrong"}]})
             return D({"data": []})
+        if "/artist/10/albums" in url:
+            return D({"data": [{"id": 1, "title": "First Album", "nb_tracks": 3}, {"id": 2, "title": "Generación"}]})
+        if "/artist/11/albums" in url or "/artist/50/albums" in url:
+            return D({"data": [{"id": 9, "title": "Unrelated Record"}]})
+        if "/artist/11/top" in url or "/artist/50/top" in url:
+            return D({"data": [{"title": "Unrelated Hit"}]})
+        if "/artist/20/albums" in url:
+            return D({"data": [{"id": 30, "title": "Different Record"}]})
+        if "/artist/20/top" in url:
+            return D({"data": [{"title": "Alac Song"}]})
+        if "/artist/40/albums" in url:
+            return D({"data": [{"id": 77, "title": "Loose Single", "record_type": "single"}]})
         if "theaudiodb" in url:
             if "Other Band" in q:
                 return D({"artists": [{"strArtist": "Other Band", "strBiography": "English bio of the band.",
                                        "strBiographyES": "Biografía de la banda en español.",
                                        "strArtistThumb": "https://img/obthumb", "strArtistFanart": "https://img/obfan"}]})
+            if "Guest" in q:
+                raise AssertionError("unconfirmed artist looked up")
             return D({"artists": None})
         if "wikipedia.org" in url:
             raise urllib.error.HTTPError(url, 404, "nope", None, None)
-        if "/search/album" in url:
-            if "First Album" in q:
-                return D({"data": [{"id": 1, "title": "First Album", "artist": {"name": "Test Artist"}, "nb_tracks": 3}]})
-            return D({"data": []})
         if url.endswith("/album/1"):
             return D({"id": 1, "title": "First Álbum", "release_date": "2020-03-01", "label": "Label X",
                       "genres": {"data": [{"name": "Christian"}]}, "cover_xl": "https://img/fa"})
@@ -750,8 +765,10 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
                                {"title": "No Lyrics Song", "title_short": "No Lyrics Song", "track_position": 3, "disk_number": 1}]})
         if "/search/track" in url:
             if "Loose Single" in q:
-                return D({"data": [{"title": "Loose Single (feat. X)", "title_short": "Loose Single",
-                                    "artist": {"name": "Solo Person"}, "album": {"id": 77, "cover_xl": "https://img/ls"}}]})
+                return D({"data": [{"title": "Loose Single (Remix)", "title_short": "Loose Single", "artist": {"id": 99, "name": "Solo Person"},
+                                    "album": {"id": 98}},
+                                   {"title": "Loose Single (feat. X)", "title_short": "Loose Single",
+                                    "artist": {"id": 40, "name": "Solo Person"}, "album": {"id": 77, "cover_xl": "https://img/ls"}}]})
             return D({"data": []})
         if url.endswith("/album/77"):
             return D({"release_date": "2019-01-01", "genres": {"data": [{"name": "Pop"}]}})
@@ -799,6 +816,13 @@ async def test_autofix_whole_library(aiohttp_client, music, tmp_path):
     assert (await j(c, f"/api/items/{arts['Test Artíst']['id']}", h))["overview"] == "A test & artist."
     d = await j(c, f"/api/admin/meta/song/{nl}", h)
     assert "track" not in d["autoFields"] and "track" in d["editedFields"]
+    # Not confirmed (no matching albums/songs online): left completely alone.
+    guest = arts["Guest"]["id"]
+    d = await j(c, f"/api/admin/meta/artist/{guest}", h)
+    assert not d["edited"] and not d["imageTag"]
+    for name in ("Second Album", "Lossless"):
+        alb2 = next(a for a in (await j(c, "/api/albums", h))["items"] if a["name"] == name)
+        assert not (await j(c, f"/api/admin/meta/album/{alb2['id']}", h))["edited"]
 
     # Second run skips what was checked.
     await j(c, "/api/admin/autofix", h, 202, "POST", {})

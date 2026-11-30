@@ -157,6 +157,7 @@ class AutoTagger:
         self.progress: dict = {}
         self.last_run: dict = {}
         self.options = dict(DEFAULTS)
+        self._resolved: dict = {}
         self._last = collections.defaultdict(float)
         self.state = self._load()
         self.last_run = self.state.get("lastRun", {})
@@ -204,8 +205,8 @@ class AutoTagger:
 
     def audiodb_artist(self, name: str) -> dict | None:
         data = self._json("audiodb", f"{AUDIODB}/search.php?s={urllib.parse.quote(name)}") or {}
-        best = max(data.get("artists") or [], key=lambda a: sim(name, a.get("strArtist"), True), default=None)
-        return best if best and sim(name, best.get("strArtist"), True) >= MATCH else None
+        # Exact name only: TheAudioDB has many artists with similar names.
+        return next((a for a in data.get("artists") or [] if strict(a.get("strArtist") or "") == strict(name)), None)
 
     def wiki_bio(self, name: str, langs: list[str]) -> str | None:
         for lang in langs:
@@ -215,8 +216,9 @@ class AutoTagger:
             except urllib.error.HTTPError:
                 continue
             text = (page.get("extract") or "").strip()
-            about = ((page.get("description") or "") + " " + text[:300]).lower()
-            if page.get("type") == "standard" and len(text) > 80 and any(w in about for w in MUSIC_WORDS):
+            about = (page.get("description") or "").lower()
+            same = strict(re.sub(r"\s*\(.*\)$", "", page.get("title") or "")) == strict(name)
+            if page.get("type") == "standard" and same and len(text) > 80 and any(w in about for w in MUSIC_WORDS):
                 return text
         return None
 
@@ -298,23 +300,50 @@ class AutoTagger:
                 main = split_credit(t.album_artist, known)[0]
                 self._set("track", t.id, "albumArtist", main, t.album_artist)
 
-    # ---- artists
+    # ---- artists: everything starts from a confirmed artist
+
+    def _local_titles(self, art) -> tuple[list[str], list[str]]:
+        idx = self.library.index
+        albums = [idx.albums[a].name for a in art.album_ids if a in idx.albums]
+        songs = [idx.tracks[t].title for t in art.track_ids if t in idx.tracks]
+        return albums, songs
+
+    def resolve(self, art) -> dict | None:
+        """Find this artist on Deezer and confirm it's really them: the
+        name must match and their catalog must contain at least one of
+        the albums or songs in this library. Cached per run."""
+        if art.id in self._resolved:
+            return self._resolved[art.id]
+        found = None
+        local_albums, local_songs = self._local_titles(art)
+        hits = (self.deezer("/search/artist", q=art.name, limit=10) or {}).get("data", [])
+        hits = [h for h in hits if sim(art.name, h.get("name"), True) >= 0.88]
+        hits.sort(key=lambda h: (-sim(art.name, h.get("name"), True), -(h.get("nb_fan") or 0)))
+        for h in hits[:3]:
+            albums = (self.deezer(f"/artist/{h['id']}/albums", limit=500) or {}).get("data", [])
+            titles = [a.get("title") for a in albums]
+            confirmed = any(sim(x, y) >= 0.92 for x in local_albums + local_songs for y in titles)
+            if not confirmed and local_songs:
+                top = (self.deezer(f"/artist/{h['id']}/top", limit=100) or {}).get("data", [])
+                confirmed = any(sim(x, d.get("title_short") or d.get("title")) >= 0.92 for x in local_songs for d in top)
+            if confirmed:
+                found = {"id": h["id"], "name": h.get("name"), "picture": h.get("picture_xl"), "albums": albums}
+                break
+        self._resolved[art.id] = found
+        return found
 
     def do_artist(self, art) -> bool:
         o = self.options
-        hits = (self.deezer("/search/artist", q=art.name, limit=10) or {}).get("data", [])
-        dz = max(hits, key=lambda h: sim(art.name, h.get("name"), True), default=None)
-        if dz and sim(art.name, dz.get("name"), True) < MATCH:
-            dz = None
+        dz = self.resolve(art)
+        if not dz:
+            return False  # not confirmed: change nothing
         name = art.name
-        if dz and o["names"] and (fixed := spelling_fix(art.name, dz.get("name"))):
+        if o["names"] and (fixed := spelling_fix(art.name, dz["name"])):
             self._set("artist", art.id, "name", fixed, art.name)
             name = fixed
-        adb = None
         has_bio = bool(self.library.edits.get(("artist", art.id), {}).get("bio")
                        or self.library.nfo_text(art.folder, "artist.nfo", ("biography", "plot", "outline")))
-        if (o["bios"] and not has_bio) or o["pictures"]:
-            adb = self.audiodb_artist(name)
+        adb = self.audiodb_artist(name) if ((o["bios"] and not has_bio) or o["pictures"]) else None
         if o["bios"] and not has_bio:
             first = o.get("bioLanguage", "es")
             langs = [first, "en" if first == "es" else "es"]
@@ -327,42 +356,49 @@ class AutoTagger:
             if bio:
                 self._set("artist", art.id, "bio", bio, None)
         if o["pictures"]:
-            photo = (adb or {}).get("strArtistThumb") or (dz or {}).get("picture_xl")
+            photo = (adb or {}).get("strArtistThumb") or dz.get("picture")
             self._picture("artist", art.id, photo, art.image_tag is not None)
             fanart = (adb or {}).get("strArtistFanart") or (adb or {}).get("strArtistWideThumb")
             self._picture("backdrop", art.id, fanart, bool(art.backdrop_files))
-        return bool(dz or adb)
+        return True
 
-    # ---- albums
+    # ---- albums: only among the confirmed artist's own albums
 
-    def _find_album(self, alb) -> dict | None:
-        best, score = None, 0.0
-        for q in (f'artist:"{alb.artist}" album:"{alb.name}"', f"{alb.artist} {alb.name}"):
-            for h in (self.deezer("/search/album", q=q, limit=10) or {}).get("data", []):
-                a = sim(alb.artist, (h.get("artist") or {}).get("name"))
-                t = sim(alb.name, h.get("title"))
-                if a < 0.85 or t < 0.88:
-                    continue
-                s = a + t - abs((h.get("nb_tracks") or 0) - len(alb.track_ids)) * 0.01
-                if s > score:
-                    best, score = h, s
-            if best:
-                break
-        return best
+    def _artist_obj(self, name: str | None, artist_id: str | None = None):
+        idx = self.library.index
+        if artist_id and artist_id in idx.artists:
+            return idx.artists[artist_id]
+        aid = idx.artist_by_name.get(fold(name or ""))
+        return idx.artists.get(aid) if aid else None
 
     def do_album(self, alb) -> bool:
         o, idx = self.options, self.library.index
-        hit = self._find_album(alb)
+        art = self._artist_obj(alb.artist, alb.artist_id)
+        dz = self.resolve(art) if art else None
+        if not dz:
+            return False
+        local = [idx.tracks[t] for t in alb.track_ids if t in idx.tracks]
+        cands = [a for a in dz["albums"] if sim(alb.name, a.get("title")) >= 0.9]
+        cands.sort(key=lambda a: (-sim(alb.name, a.get("title")), abs((a.get("nb_tracks") or len(local)) - len(local))))
+        hit = tracks = None
+        for c in cands[:3]:
+            online = (self.deezer(f"/album/{c['id']}/tracks", limit=300) or {}).get("data", [])
+            pairs = self._pair_tracks(local, online)
+            # Same album only if most of its songs are on it.
+            if online and len(pairs) >= max(1, (min(len(local), len(online)) + 1) // 2):
+                hit, tracks = c, (online, pairs)
+                break
         if not hit:
             return False
         full = self.deezer(f"/album/{hit['id']}") or hit
+        online, pairs = tracks
+        same_edition = abs(len(online) - len(local)) <= 1
         if o["names"] and (fixed := spelling_fix(alb.name, full.get("title"))):
             self._set("album", alb.id, "name", fixed, alb.name)
-        year = None
-        if re.match(r"^\d{4}", full.get("release_date") or "") and not full["release_date"].startswith("0000"):
-            year = int(full["release_date"][:4])
+        year = _year(full.get("release_date"))
         if o["details"]:
-            self._set("album", alb.id, "year", year, alb.year)
+            if year and (not alb.year or same_edition):
+                self._set("album", alb.id, "year", year, alb.year)
             if not alb.label:
                 self._set("album", alb.id, "label", full.get("label"), alb.label)
         genres = [g["name"] for g in (full.get("genres") or {}).get("data", []) if g.get("name")]
@@ -370,44 +406,54 @@ class AutoTagger:
             self._set("album", alb.id, "genres", genres, alb.genres)
         if o["pictures"]:
             self._picture("album", alb.id, full.get("cover_xl") or full.get("cover_big"), alb.image_tag is not None)
-        # Songs: match each to the online track list by title.
-        tracks = (self.deezer(f"/album/{hit['id']}/tracks", limit=300) or {}).get("data", [])
-        for tid in alb.track_ids:
-            t = idx.tracks.get(tid)
-            if t is None:
-                continue
-            def score(d):
-                s = max(sim(t.title, d.get("title_short")), sim(t.title, d.get("title")))
-                return s + (0.05 if d.get("track_position") == t.track else 0)
-            d = max(tracks, key=score, default=None)
-            if not d or score(d) < 0.88:
-                if o["genres"] and genres and (not t.genres or o["replaceGenres"]):
-                    self._set("track", t.id, "genres", genres, t.genres)
-                continue
+        for t, d in pairs:
             if o["names"] and (fixed := spelling_fix(t.title, d.get("title"))):
                 self._set("track", t.id, "title", fixed, t.title)
-            if o["details"]:
+            if o["details"] and same_edition:
                 self._set("track", t.id, "track", d.get("track_position"), t.track)
                 disc = d.get("disk_number")
                 if disc and not (disc == 1 and not t.disc):
                     self._set("track", t.id, "disc", disc, t.disc)
-                self._set("track", t.id, "year", year, t.year)
-            if o["genres"] and genres and (not t.genres or o["replaceGenres"]):
-                self._set("track", t.id, "genres", genres, t.genres)
+        if o["genres"] and genres:
+            for t in local:
+                if not t.genres or o["replaceGenres"]:
+                    self._set("track", t.id, "genres", genres, t.genres)
         return True
 
-    # ---- singles (songs without an album)
+    @staticmethod
+    def _pair_tracks(local, online) -> list:
+        """Each local song with the online song of the same name (each used once)."""
+        pairs, used = [], set()
+        for t in local:
+            best, score = None, 0.0
+            for i, d in enumerate(online):
+                if i in used:
+                    continue
+                s = max(sim(t.title, d.get("title_short")), sim(t.title, d.get("title")))
+                s += 0.02 if d.get("track_position") == t.track else 0
+                if s > score:
+                    best, score = i, s
+            if best is not None and score >= 0.92:
+                used.add(best)
+                pairs.append((t, online[best]))
+        return pairs
+
+    # ---- singles: only songs by the confirmed artist
 
     def do_single(self, t) -> bool:
         o = self.options
-        artist = t.artists[0] if t.artists else (t.album_artist or "")
+        art = self._artist_obj(t.artists[0] if t.artists else t.album_artist, t.artist_ids[0] if t.artist_ids else None)
+        dz = self.resolve(art) if art else None
+        if not dz:
+            return False
         best, score = None, 0.0
-        for q in (f'artist:"{artist}" track:"{t.title}"', f"{artist} {t.title}"):
-            for h in (self.deezer("/search/track", q=q, limit=10) or {}).get("data", []):
-                a = sim(artist, (h.get("artist") or {}).get("name"))
+        for q in (f'artist:"{dz["name"]}" track:"{t.title}"', f'{dz["name"]} {t.title}'):
+            for h in (self.deezer("/search/track", q=q, limit=15) or {}).get("data", []):
+                if (h.get("artist") or {}).get("id") != dz["id"]:
+                    continue  # someone else's song with the same name
                 s = max(sim(t.title, h.get("title_short")), sim(t.title, h.get("title")))
-                if a >= 0.85 and s >= 0.88 and a + s > score:
-                    best, score = h, a + s
+                if s >= 0.92 and s > score:
+                    best, score = h, s
             if best:
                 break
         if not best:
@@ -415,11 +461,10 @@ class AutoTagger:
         if o["names"] and (fixed := spelling_fix(t.title, best.get("title"))):
             self._set("track", t.id, "title", fixed, t.title)
         alb = best.get("album") or {}
-        if (o["details"] or (o["genres"] and (not t.genres or o["replaceGenres"]))) and alb.get("id"):
+        if (o["details"] or o["genres"]) and alb.get("id"):
             full = self.deezer(f"/album/{alb['id']}") or {}
-            rd = full.get("release_date") or ""
-            if o["details"] and re.match(r"^\d{4}", rd) and not rd.startswith("0000"):
-                self._set("track", t.id, "year", int(rd[:4]), t.year)
+            if o["details"] and (year := _year(full.get("release_date"))):
+                self._set("track", t.id, "year", year, t.year)
             genres = [g["name"] for g in (full.get("genres") or {}).get("data", []) if g.get("name")]
             if o["genres"] and genres and (not t.genres or o["replaceGenres"]):
                 self._set("track", t.id, "genres", genres, t.genres)
@@ -449,6 +494,7 @@ class AutoTagger:
         if self.running and not claimed:
             return {"status": "already-running"}
         self.running, self.stop, self.changes = True, False, 0
+        self._resolved = {}
         self.options = {**DEFAULTS, **{k: v for k, v in (options or {}).items() if k in DEFAULTS}}
         self.state["options"] = self.options
         started = time.time()
@@ -497,7 +543,7 @@ class AutoTagger:
                 if error is not None:
                     failed += 1
                     self.progress["errors"] = failed
-                    log.info("auto-fix %s %s failed: %s", kind, item_id, error)
+                    log.info("auto-fix %s %s failed: %s", kind, item_id, error, exc_info=error)
                     if transient(error):
                         in_a_row += 1
                         if in_a_row >= PAUSE_AFTER:
@@ -552,6 +598,12 @@ class AutoTagger:
         self._save_state()
         self.rebuild()
         return n
+
+
+def _year(date: str | None) -> int | None:
+    if date and re.match(r"^\d{4}", date) and not date.startswith("0000"):
+        return int(date[:4])
+    return None
 
 
 def fold_key(s: str | None) -> str:
