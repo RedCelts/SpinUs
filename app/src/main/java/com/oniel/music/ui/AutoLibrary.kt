@@ -47,6 +47,9 @@ class AutoLibrary(private val context: Context) {
         const val ARTISTS = "artists"
         const val ALBUMS = "albums"
         const val SINGLES = "singles"
+        /** Home's quick-pick tiles and "You might enjoy" songs (playable lists). */
+        const val TILES = "tiles"
+        const val PICKS = "picks"
         private const val SEP = "::"
     }
 
@@ -171,30 +174,48 @@ class AutoLibrary(private val context: Context) {
         }
     }
 
+    /** Home's shelves: what the app showed last, else the copy saved on the phone. */
+    private suspend fun homeShelves(): HomeDiskCache.Shelves? {
+        HomeCache.data?.let { d ->
+            return HomeDiskCache.Shelves(d, HomeCache.picks, HomeCache.stations, HomeCache.mixes)
+        }
+        return try { HomeDiskCache.load(context) } catch (e: Exception) { null }
+    }
+
+    /**
+     * The app's Home, shelf by shelf and in the same order: quick picks,
+     * You might enjoy, Recently played, Recently added, Made for you.
+     */
     private suspend fun home(c: SpinUsClient): List<MediaItem> {
         ensureLibrary()
+        val shelves = homeShelves()
         val out = mutableListOf<MediaItem>()
+        shelves?.data?.tiles.orEmpty().forEach { t ->
+            out += songItem(TILES, t, c, group = "Quick picks")
+        }
+        shelves?.picks.orEmpty().forEach { pick ->
+            when (pick) {
+                is com.oniel.music.data.Pick.AlbumPick ->
+                    out += albumFolder(pick.album, c, group = "You might enjoy", subtitle = pick.reason)
+                is com.oniel.music.data.Pick.ArtistPick ->
+                    out += folder("artist:${pick.name}", pick.name, grid = true,
+                        artUrl = pick.coverAlbum?.artistId?.let { c.artistImageUrl(it, 300) }
+                            ?: pick.coverAlbum?.let { c.albumArtUrl(it, 300) },
+                        type = MediaMetadata.MEDIA_TYPE_ARTIST, group = "You might enjoy", subtitle = pick.reason)
+                is com.oniel.music.data.Pick.TrackPick ->
+                    out += songItem(PICKS, pick.track, c, group = "You might enjoy")
+            }
+        }
+        shelves?.data?.recentlyPlayed.orEmpty().take(15).forEach { a ->
+            out += albumFolder(a, c, group = "Recently played")
+        }
+        val added = shelves?.data?.recentlyAdded.orEmpty().ifEmpty {
+            albums.sortedByDescending { it.dateCreated ?: "" }.take(20)
+        }
+        added.take(15).forEach { a -> out += albumFolder(a, c, group = "Recently added") }
         mixes().forEach { mix ->
             out += playableList("mix:${mix.id}", mix.title, mix.subtitle,
                 artUrl = mix.tracks.firstOrNull()?.let { c.trackArtUrl(it, 300) }, group = "Made for you")
-        }
-        val pics = LibraryCache.artistPictures.ifEmpty {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HomeDiskCache.loadArtistPictures(context) }
-                }
-        stationNames().forEach { name ->
-            val pic = pics[name.lowercase()]
-            out += playableList("station:$name", "$name radio", "Station",
-                artUrl = pic?.let { c.imageUrl(it.id, it.imageTag, 300) }, group = "Stations")
-        }
-        HomeCache.data?.recentlyPlayed.orEmpty().take(12).forEach { a ->
-            out += albumFolder(a, c, group = "Recently played")
-        }
-        HomeCache.data?.recentlyAdded.orEmpty().take(12).forEach { a ->
-            out += albumFolder(a, c, group = "Recently added")
-        }
-        if (out.isEmpty()) {
-            // Nothing computed yet (app not opened): newest albums.
-            albums.sortedByDescending { it.dateCreated ?: "" }.take(20).forEach { out += albumFolder(it, c, group = "Recently added") }
         }
         return out
     }
@@ -229,6 +250,9 @@ class AutoLibrary(private val context: Context) {
                 ensureLibrary()
                 tracks.filter { c.favoriteOverride(it.id) ?: it.isFavorite }
             }
+            listId == TILES -> homeShelves()?.data?.tiles.orEmpty()
+            listId == PICKS -> homeShelves()?.picks.orEmpty()
+                .filterIsInstance<com.oniel.music.data.Pick.TrackPick>().map { it.track }
             listId.startsWith("mix:") -> {
                 ensureLibrary()
                 mixes().firstOrNull { it.id == listId.removePrefix("mix:") }?.tracks.orEmpty()
@@ -269,6 +293,7 @@ class AutoLibrary(private val context: Context) {
         val out = mutableListOf<MediaItem>()
         try { c.searchSongs(query).take(25).forEach { out += songItem("search:$query", it, c) } } catch (e: Exception) { }
         try { c.searchAlbums(query).take(10).forEach { out += albumFolder(it, c) } } catch (e: Exception) { }
+        try { c.searchPlaylists(query).take(5).forEach { out += playlistFolder(it) } } catch (e: Exception) { }
         try {
             c.searchArtists(query).take(5).forEach { a ->
                 out += folder("artist:${a.name}", a.name, grid = true,
@@ -278,16 +303,99 @@ class AutoLibrary(private val context: Context) {
         return out
     }
 
-    /** "Play <something>" by voice: the best matching songs. */
-    suspend fun playFromSearch(query: String): List<MediaItem> {
+    /**
+     * "Play <something> on SpinUs" by voice. Uses the assistant's hints
+     * (artist / album / song / playlist) when it sends them, then tries, in
+     * order: a playlist, Liked, an album, an artist, a song ("X by Y" too),
+     * and finally any matching songs. "Play music on SpinUs" (no words)
+     * plays the first Made for you mix, else Liked or the library shuffled.
+     */
+    suspend fun playFromSearch(query: String, extras: Bundle? = null): List<MediaItem> {
         val c = client() ?: return emptyList()
-        val artist = try { c.searchArtists(query).firstOrNull() } catch (e: Exception) { null }
-        val songs = if (artist != null && matchKey(artist.name) == matchKey(query)) {
-            try { c.songsByArtists(listOf(artist.id), limit = 50) } catch (e: Exception) { emptyList() }
-        } else {
-            try { c.searchSongs(query) } catch (e: Exception) { emptyList() }
+        fun play(list: List<Track>) = list.take(300).map { it.toPlayableItem(c, ::art) }
+        val q = query.trim()
+        if (q.isEmpty()) {
+            ensureLibrary()
+            mixes().firstOrNull { it.tracks.isNotEmpty() }?.let { return play(it.tracks) }
+            return play(tracksFor(LIKED).ifEmpty { tracks }.shuffled())
         }
-        return songs.map { it.toPlayableItem(c, ::art) }
+        val focus = extras?.getString("android.intent.extra.focus").orEmpty()
+        val xArtist = extras?.getString("android.intent.extra.artist")?.takeIf { it.isNotBlank() }
+        val xAlbum = extras?.getString("android.intent.extra.album")?.takeIf { it.isNotBlank() }
+        val xTitle = extras?.getString("android.intent.extra.title")?.takeIf { it.isNotBlank() }
+        val xPlaylist = extras?.getString("android.intent.extra.playlist")?.takeIf { it.isNotBlank() }
+        val key = matchKey(q)
+
+        // Playlist ("play my road trip playlist").
+        val plName = xPlaylist ?: q.replace(Regex("(?i)\\b(my|the|playlist)\\b"), " ").trim()
+        if (xPlaylist != null || focus.endsWith("/playlist") || q.contains("playlist", ignoreCase = true) || plName.isNotEmpty()) {
+            val pls = try { c.getPlaylists() } catch (e: Exception) { emptyList() }
+            pls.firstOrNull { matchKey(it.name) == matchKey(plName) }?.let { p ->
+                val list = try { c.getPlaylistTracks(p.id) } catch (e: Exception) { emptyList() }
+                if (list.isNotEmpty()) return play(list)
+            }
+        }
+        // Liked songs.
+        if (key in setOf("liked", "liked songs", "my likes", "favorites", "favourites", "my favorites", "my liked songs")) {
+            val list = tracksFor(LIKED)
+            if (list.isNotEmpty()) return play(list.shuffled())
+        }
+        // Album.
+        if (xAlbum != null || focus.endsWith("/album")) {
+            val name = xAlbum ?: q
+            val album = try { c.searchAlbums(name) } catch (e: Exception) { emptyList() }
+                .let { hits -> hits.firstOrNull { xArtist == null || matchKey(it.artist) == matchKey(xArtist) } ?: hits.firstOrNull() }
+            album?.let { a ->
+                val list = try { c.getAlbumTracks(a.id) } catch (e: Exception) { emptyList() }
+                if (list.isNotEmpty()) return play(list)
+            }
+        }
+        // Song: hinted title, or "X by Y".
+        val byMatch = Regex("(?i)^(.+?)\\s+(?:by|de)\\s+(.+)$").find(q)
+        val songName = xTitle ?: byMatch?.groupValues?.get(1)
+        val songArtist = xArtist ?: byMatch?.groupValues?.get(2)
+        if (songName != null && (xTitle != null || focus.endsWith("/audio") || byMatch != null)) {
+            val hits = try { c.searchSongs(songName) } catch (e: Exception) { emptyList() }
+            val hit = hits.firstOrNull { t ->
+                songArtist == null || (t.artists + t.albumArtist).any { matchKey(it) == matchKey(songArtist) }
+            }
+            if (hit != null) {
+                // The song, then more by the same artist.
+                val more = tracksFor("artist:${hit.artists.firstOrNull() ?: hit.albumArtist}").filter { it.id != hit.id }.shuffled()
+                return play(listOf(hit) + more)
+            }
+        }
+        // Artist.
+        val artistName = xArtist ?: q
+        val artist = try { c.searchArtists(artistName) } catch (e: Exception) { emptyList() }
+            .firstOrNull { matchKey(it.name) == matchKey(artistName) }
+        if (artist != null || focus.endsWith("/artist")) {
+            val name = artist?.name ?: artistName
+            val list = tracksFor("artist:$name")
+            if (list.isNotEmpty()) return play(list.shuffled())
+            artist?.let { a ->
+                val songs = try { c.songsByArtists(listOf(a.id), limit = 100) } catch (e: Exception) { emptyList() }
+                if (songs.isNotEmpty()) return play(songs.shuffled())
+            }
+        }
+        // Album named exactly like the request.
+        val albumHit = try { c.searchAlbums(q) } catch (e: Exception) { emptyList() }
+        albumHit.firstOrNull { matchKey(it.name) == key }?.let { a ->
+            val list = try { c.getAlbumTracks(a.id) } catch (e: Exception) { emptyList() }
+            if (list.isNotEmpty()) return play(list)
+        }
+        // Any matching songs, else the closest artist or album.
+        val songs = try { c.searchSongs(q) } catch (e: Exception) { emptyList() }
+        if (songs.isNotEmpty()) return play(songs)
+        val anyArtist = try { c.searchArtists(q).firstOrNull() } catch (e: Exception) { null }
+        if (anyArtist != null) {
+            val list = tracksFor("artist:${anyArtist.name}")
+            if (list.isNotEmpty()) return play(list.shuffled())
+        }
+        albumHit.firstOrNull()?.let { a ->
+            return play(try { c.getAlbumTracks(a.id) } catch (e: Exception) { emptyList() })
+        }
+        return emptyList()
     }
 
     // ---- Item builders ----
@@ -301,7 +409,8 @@ class AutoLibrary(private val context: Context) {
         grid: Boolean,
         artUrl: String? = null,
         type: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
-        group: String? = null
+        group: String? = null,
+        subtitle: String? = null
     ): MediaItem {
         val extras = Bundle().apply {
             putInt(
@@ -320,18 +429,19 @@ class AutoLibrary(private val context: Context) {
             .setIsPlayable(false)
             .setMediaType(type)
             .setExtras(extras)
+        subtitle?.let { md.setSubtitle(it) }
         artUrl?.let { md.setArtworkUri(artOf(it)) }
         return MediaItem.Builder().setMediaId(id).setMediaMetadata(md.build()).build()
     }
 
-    private fun albumFolder(a: Album, c: SpinUsClient, group: String? = null): MediaItem {
+    private fun albumFolder(a: Album, c: SpinUsClient, group: String? = null, subtitle: String? = null): MediaItem {
         val extras = Bundle().apply {
             putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
             group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, it) }
         }
         val md = MediaMetadata.Builder()
             .setTitle(a.name)
-            .setSubtitle(a.artist)
+            .setSubtitle(subtitle ?: a.artist)
             .setArtist(a.artist)
             .setIsBrowsable(true)
             .setIsPlayable(false)
@@ -367,15 +477,18 @@ class AutoLibrary(private val context: Context) {
     private fun songItems(listId: String, list: List<Track>, c: SpinUsClient): List<MediaItem> =
         list.take(500).map { songItem(listId, it, c) }
 
-    private fun songItem(listId: String, t: Track, c: SpinUsClient): MediaItem {
+    private fun songItem(listId: String, t: Track, c: SpinUsClient, group: String? = null): MediaItem {
         TrackRegistry.put(t)
+        val artist = t.artists.joinToString(", ").ifEmpty { t.albumArtist }
         val md = MediaMetadata.Builder()
             .setTitle(t.title)
-            .setArtist(t.artists.joinToString(", ").ifEmpty { t.albumArtist })
+            .setArtist(artist)
+            .setSubtitle(artist)
             .setAlbumTitle(t.album)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+        group?.let { g -> md.setExtras(Bundle().apply { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, g) }) }
         try { md.setArtworkUri(art(c.trackArtUrl(t, 300))) } catch (e: Exception) { }
         return MediaItem.Builder().setMediaId("$listId$SEP${t.id}").setMediaMetadata(md.build()).build()
     }
