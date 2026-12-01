@@ -212,6 +212,14 @@ class PlaybackService : MediaLibraryService() {
         .build()
     private val fullVolume: Float get() = 1f
 
+    // Fade state. fadeOut is the outgoing player until the swap, then null;
+    // fadeIn is the incoming player for the whole fade.
+    private var fading = false
+    private var fadeOut: ExoPlayer? = null
+    private var fadeIn: ExoPlayer? = null
+    private var fadeStartMs = 0L
+    private var fadeTotalMs = 0L
+
     private val sessionCallback = object : MediaLibrarySession.Callback {
         override fun onConnect(
             session: MediaSession,
