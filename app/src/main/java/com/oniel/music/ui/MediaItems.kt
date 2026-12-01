@@ -24,9 +24,10 @@ private const val EXTRA_ARTIST_ID = "artist_id"
 /**
  * A track as a playable MediaItem: stream URL, metadata, artwork and the
  * extras PlaybackService needs (runtime for crossfade timing, album id).
- * [artworkUri] lets Android Auto get the cover through ArtworkProvider.
+ * Artwork always goes through ArtworkProvider (content://): Android Auto
+ * ignores http(s) art, and songs started from the phone go to the car too.
  */
-fun Track.toPlayableItem(client: SpinUsClient?, artworkUri: (String) -> Uri = { Uri.parse(it) }): MediaItem {
+fun Track.toPlayableItem(client: SpinUsClient?, artworkUri: (String) -> Uri = { ArtworkProvider.uriFor(it) }): MediaItem {
     TrackRegistry.put(this)
     val url = client?.audioUrl(id) ?: ""
     val extras = Bundle().apply {
@@ -34,9 +35,15 @@ fun Track.toPlayableItem(client: SpinUsClient?, artworkUri: (String) -> Uri = { 
         putString(PlaybackService.EXTRA_ALBUM_ID, albumId ?: "")
         putString(EXTRA_ARTIST_ID, artistId ?: "")
     }
+    val artistLine = artists.joinToString(", ").ifEmpty { albumArtist }
+    // Display title/subtitle too: once a display title is set, Android
+    // Auto's now-playing card reads the subtitle line, not the artist.
     val metadata = MediaMetadata.Builder()
         .setTitle(title)
-        .setArtist(artists.joinToString(", ").ifEmpty { albumArtist })
+        .setDisplayTitle(title)
+        .setArtist(artistLine)
+        .setSubtitle(artistLine)
+        .setDescription(album)
         .setAlbumTitle(album)
         .setAlbumArtist(albumArtist)
         .setIsBrowsable(false)
