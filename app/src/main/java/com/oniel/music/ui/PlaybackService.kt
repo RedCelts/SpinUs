@@ -199,93 +199,18 @@ class PlaybackService : MediaLibraryService() {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    // ---- Audio focus (v2.6.3) ----
-    // The players don't manage focus themselves (the incoming player would
-    // steal it from the outgoing one mid-crossfade), so the service holds
-    // one focus request for both. Android Auto only sends an app's sound to
-    // the car while that app holds audio focus.
-    private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as android.media.AudioManager }
-    private var hasFocus = false
-    /** Paused for a call / voice prompt: play again when focus comes back. */
-    private var resumeOnFocusGain = false
-    private var pausingForFocus = false
-    /** Another app (navigation) speaks over us: play quieter. */
-    private var ducked = false
-    private val fullVolume: Float get() = if (ducked) 0.25f else 1f
-    private val focusRequest by lazy {
-        android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setWillPauseWhenDucked(false)
-            .setAcceptsDelayedFocusGain(true)
-            .setOnAudioFocusChangeListener({ change -> onFocusChange(change) }, handler)
-            .build()
-    }
-
-    private fun requestFocus() {
-        if (hasFocus) return
-        val result = try { audioManager.requestAudioFocus(focusRequest) } catch (e: Exception) {
-            android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED
-        }
-        hasFocus = result == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    private fun abandonFocus() {
-        if (!hasFocus) return
-        try { audioManager.abandonAudioFocusRequest(focusRequest) } catch (e: Exception) { }
-        hasFocus = false
-    }
-
-    private fun applyVolume() {
-        if (!fading) player?.volume = fullVolume
-    }
-
-    private fun onFocusChange(change: Int) {
-        val p = player
-        when (change) {
-            android.media.AudioManager.AUDIOFOCUS_GAIN -> {
-                hasFocus = true
-                ducked = false
-                applyVolume()
-                if (resumeOnFocusGain) {
-                    resumeOnFocusGain = false
-                    p?.play()
-                }
-            }
-            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                ducked = true
-                applyVolume()
-            }
-            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (p != null && p.playWhenReady) {
-                    resumeOnFocusGain = true
-                    pausingForFocus = true
-                    p.pause()
-                }
-            }
-            android.media.AudioManager.AUDIOFOCUS_LOSS -> {
-                // Another app started playing: stop for good.
-                hasFocus = false
-                resumeOnFocusGain = false
-                ducked = false
-                pausingForFocus = true
-                p?.pause()
-                try { audioManager.abandonAudioFocusRequest(focusRequest) } catch (e: Exception) { }
-            }
-        }
-    }
-
-    // Fade state. fadeOut is the outgoing player until the swap, then null;
-    // fadeIn is the incoming player for the whole fade.
-    private var fading = false
-    private var fadeOut: ExoPlayer? = null
-    private var fadeIn: ExoPlayer? = null
-    private var fadeStartMs = 0L
-    private var fadeTotalMs = 0L
+    // ---- Audio focus (v2.6.4) ----
+    // Only the ACTIVE player manages audio focus (ExoPlayer's own handling:
+    // pauses other apps like Spotify, pauses for calls, ducks for
+    // navigation). The spare never touches focus, so fading in the next
+    // song can't make the outgoing one pause; at the swap the incoming
+    // player takes over focus. Android Auto only sends the sound of the
+    // app holding focus to the car.
+    private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+    private val fullVolume: Float get() = 1f
 
     private val sessionCallback = object : MediaLibrarySession.Callback {
         override fun onConnect(
@@ -574,20 +499,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady) {
-                requestFocus()
-                resumeOnFocusGain = false
-            } else {
-                // Paused by the user (not by a call): don't resume later.
-                if (!pausingForFocus) resumeOnFocusGain = false
-                // A pause (not a buffering stall) during the fade cancels it.
-                cancelCrossfade()
-            }
-            pausingForFocus = false
-        }
-
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) requestFocus()
+            // A pause (not a buffering stall) during the fade cancels it.
+            if (!playWhenReady) cancelCrossfade()
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -664,6 +577,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val first = buildPlayer()
         first.addListener(activeListener)
+        first.setAudioAttributes(audioAttributes, true)
         player = first
         val second = buildPlayer()
         second.addListener(spareListener)
@@ -713,15 +627,10 @@ class PlaybackService : MediaLibraryService() {
                 .setAudioProcessors(arrayOf(meter))
                 .build()
         }
-        val attributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-        // Neither player takes audio focus: if the incoming player took it,
-        // Android would tell the outgoing one to pause mid-fade.
+        // Built without focus handling; the active player gets it (see above).
         val built = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
-            .setAudioAttributes(attributes, false)
+            .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
         meters[built] = meter
@@ -785,7 +694,6 @@ class PlaybackService : MediaLibraryService() {
         preloadWriter?.cancel()
         preloadExecutor.shutdownNow()
         serviceScope.cancel()
-        abandonFocus()
         handler.removeCallbacks(checkRunnable)
         handler.removeCallbacks(rampRunnable)
         mediaSession?.release()
@@ -885,6 +793,10 @@ class PlaybackService : MediaLibraryService() {
         spare = outgoing
         lastActiveIndex = incoming.currentMediaItemIndex
         mediaSession?.player = incoming
+        // Hand audio focus over: release it from the outgoing player first,
+        // then the incoming (already playing) one takes it.
+        outgoing.setAudioAttributes(audioAttributes, false)
+        incoming.setAudioAttributes(audioAttributes, true)
         outgoing.stop()
         outgoing.clearMediaItems()
         outgoing.volume = 1f
