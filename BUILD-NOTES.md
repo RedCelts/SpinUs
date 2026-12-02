@@ -907,3 +907,4 @@ families by time of day. Tracks now carry `genres` + `year`
 - Each game card has 🤖 Practice: play Guess the Song or Cover Reveal against SpinUs Bot, no friend needed. Songs/covers are picked from what you play and like.
 - The bot is right about 2 times in 3, answering in 2–9 s (songs) or 3.5–11 s (covers); its answer shows after yours, same scoring.
 - Practice gives no XP, doesn't count in records or the badge, and can be discarded any time.
+- Guess the Song clips are now 8 seconds (was 5); still 15 s to answer from the clip starting.

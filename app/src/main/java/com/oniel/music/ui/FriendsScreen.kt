@@ -242,7 +242,7 @@ fun FriendsScreen(
                 item {
                     GameCard(
                         title = "\uD83C\uDFB5 Guess the Song",
-                        about = "10 songs you both know, 5 seconds each from the middle. Fastest right answer wins the round.",
+                        about = "10 songs you both know, 8 seconds each from the middle. Fastest right answer wins the round.",
                         enabled = friends.isNotEmpty() && !starting,
                         onNew = { pickOpponent = "song" },
                         onPractice = { practice("song") }

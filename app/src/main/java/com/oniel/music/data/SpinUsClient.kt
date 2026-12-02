@@ -832,7 +832,7 @@ class SpinUsClient(
         )
     }
 
-    /** Download one round's 5-second clip (or Cover Reveal picture) to [dest] (through Tailscale if that's how the server is reached). */
+    /** Download one round's 8-second clip (or Cover Reveal picture) to [dest] (through Tailscale if that's how the server is reached). */
     suspend fun downloadGameClip(gameId: String, round: Int, dest: java.io.File, cover: Boolean = false) = withContext(Dispatchers.IO) {
         val path = if (cover) "/api/games/$gameId/cover/$round" else "/api/games/$gameId/clip/$round"
         http.newCall(authedRequest(path).get().build()).execute().use { res ->

@@ -79,7 +79,7 @@ private val gameBackground = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private enum class Phase { LOADING, COUNTDOWN, PLAYING, SENDING, RESULT, SUMMARY, ERROR }
 
 /**
- * Guess the Song: 3-2-1, a 5-second clip from the middle of a song, then
+ * Guess the Song: 3-2-1, a 8-second clip from the middle of a song, then
  * pick the title out of 4 (15 seconds from the clip starting). After each
  * answer: the song, your time and your friend's (once they've played that
  * round). Finished rounds and games show as a review.
@@ -112,10 +112,10 @@ fun GameScreen(
     var roundStart by remember { mutableIntStateOf(0) }
 
     val dir = remember { File(context.cacheDir, "game").apply { mkdirs() } }
-    // Cover Reveal rounds are a picture; Guess the Song rounds a 5-second clip.
+    // Cover Reveal rounds are a picture; Guess the Song rounds a 8-second clip.
     val isCover = game?.summary?.kind == "cover"
     var coverBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    fun clipFile(n: Int) = File(dir, "$gameId-$n" + if (game?.summary?.kind == "cover") ".jpg" else ".mp3")
+    fun clipFile(n: Int) = File(dir, "$gameId-$n" + if (game?.summary?.kind == "cover") ".jpg" else "-${game?.clipMs}.mp3")
 
     fun stopClip() {
         media?.let { try { it.stop() } catch (e: Exception) { }; it.release() }

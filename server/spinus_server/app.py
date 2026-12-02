@@ -1170,9 +1170,9 @@ class SpinUs:
             return json_response({"error": "games need ffmpeg on the server"}, status=415)
         clips = self.cache / "clips"
         clips.mkdir(parents=True, exist_ok=True)
-        path = clips / f"{g['id']}-{n}.mp3"
+        path = clips / f"{g['id']}-{n}-{games.CLIP_MS}.mp3"
         if not path.is_file():
-            # Cut just the 5 seconds (the song id never reaches the phone).
+            # Cut just the 8 seconds (the song id never reaches the phone).
             proc = await asyncio.create_subprocess_exec(
                 self.config.ffmpeg, "-nostdin", "-loglevel", "error", "-ss", f"{r['s'] / 1000:.3f}",
                 "-t", f"{games.CLIP_MS / 1000:.3f}", "-i", str(t.path), "-map", "0:a:0", "-vn",

@@ -2,7 +2,7 @@
 
 The challenger's server picks up to 10 songs both players know (liked or
 played by both first, then songs either one plays a lot, then anything
-either played, then the rest of the library). Each round is a 5-second
+either played, then the rest of the library). Each round is a 8-second
 clip from a random spot in the middle of the song with 4 titles to pick
 from. Both players answer the same rounds, each in their own time; a
 round goes to whoever was right fastest. The game goes to whoever won
@@ -19,7 +19,7 @@ from .library import fold
 
 ROUNDS = 10
 CHOICES = 4
-CLIP_MS = 5_000
+CLIP_MS = 8_000
 MAX_MS = 15_000  # time allowed to answer, from the clip starting
 EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
 EXPIRED = -2  # choice recorded for rounds not played before the game expired
