@@ -253,7 +253,7 @@ fun FriendsScreen(
                     GameCard(
                         kind = "song",
                         title = "Guess the Song",
-                        chip = "10 ROUNDS \u00B7 8S",
+                        chip = "10 ROUNDS \u00B7 15S",
                         about = "Songs you both know, from the middle. Fastest right answer wins the round.",
                         enabled = friends.isNotEmpty() && !starting && (gamesData?.left?.get("song") ?: 2) > 0,
                         left = gamesData?.left?.get("song"),

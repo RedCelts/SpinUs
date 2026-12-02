@@ -927,3 +927,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - Answers in a 2 × 2 grid of glass tiles with glossy colored A/B/C/D badges, titles on 2 lines.
 - Games tab: each game is a card with a drawn banner (neon waveform + headphones; fanned covers going from blurry to sharp), big title, rounds chip, gold "Play a friend" pill and "Practice" pill.
 - Debug builds: `--es demo song|cover|answered|panic|games` shows these screens with sample data; the "UI screenshots" workflow (push to shots/**) photographs them on an emulator and publishes to the shots-out branch.
+
+## v2.8.2 — Clips play the whole timer, on singing (server 1.8.1)
+- Guess the Song clips are 15 s: the song plays for the whole answer time.
+- The clip starts just before a sung line: songs with synced lyrics come first (within the same "you both know it" level), and the start is picked from sung lines in the middle of the song (15–75%) with more singing following inside the clip; "(Instrumental)", "Intro", "♪" etc. don't count. Songs without synced lyrics start in the middle (30–55%).
+- Timer ring stays gold and warms to red over the last 4 s; "Listen…" for 3 s, then "Name that song!".

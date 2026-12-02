@@ -213,8 +213,9 @@ fun SpinningRecord(playing: Boolean, elapsed: Float, clipSec: Float, maxSec: Flo
     val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "spin")
     val pulse by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "pulse")
     val listening = playing && elapsed < clipSec
-    val late = (elapsed - clipSec).coerceAtLeast(0f) / (maxSec - clipSec).coerceAtLeast(0.1f)
-    val ring = if (elapsed < clipSec) GameColors.gold else gameLerp(GameColors.gold, GameColors.wrong, late)
+    // Gold, warming to red over the last 4 seconds.
+    val late = ((elapsed - (maxSec - 4f)) / 4f).coerceIn(0f, 1f)
+    val ring = gameLerp(GameColors.gold, GameColors.wrong, late)
     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(250.dp)) {
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2

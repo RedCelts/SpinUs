@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import secrets
 import time
 
@@ -19,7 +20,7 @@ from .library import fold
 
 ROUNDS = 10
 CHOICES = 4
-CLIP_MS = 8_000
+CLIP_MS = 15_000  # the clip plays for the whole answer time
 MAX_MS = 15_000  # time allowed to answer, from the clip starting
 EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
 EXPIRED = -2  # choice recorded for rounds not played before the game expired
@@ -115,9 +116,38 @@ def _pick_similar(answer_key: str, candidates: list, sim, key, rng: random.Rando
     return out
 
 
+_NOT_SUNG = re.compile(r"^\W*(instrumental|intro|interlude|outro|solo|music|m[uú]sica|coro|chorus)?\W*$", re.I)
+
+
+def sung_starts(lines: list[dict] | None) -> list[int]:
+    """Start times of lines that are actually sung (synced lyrics only)."""
+    if not lines or "startMs" not in lines[0]:
+        return []
+    return [ln["startMs"] for ln in lines if ln.get("text", "").strip() and not _NOT_SUNG.match(ln["text"].strip())]
+
+
+def clip_start(d: int, sung: list[int], rng: random.Random) -> int:
+    """Where the clip starts. With synced lyrics: just before a sung line in
+    the middle of the song, so the clip has singing in it. Without: the
+    middle (30-55%), where songs are almost always sung."""
+    if d <= CLIP_MS:
+        return 0
+    last = d - CLIP_MS
+    if sung:
+        # Lines in the middle, with more singing following inside the clip.
+        mid = [ms for ms in sung if d * 0.15 <= ms <= d * 0.75]
+        good = [ms for ms in mid if sum(1 for x in sung if ms <= x < ms + CLIP_MS) >= 2] or mid
+        if good:
+            return max(0, min(rng.choice(good) - 400, last))
+    lo, hi = int(d * 0.30), int(d * 0.55)
+    return max(0, min(rng.randint(lo, max(lo, hi)), last))
+
+
 def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
-                avoid: set[str] | None = None) -> list[dict]:
-    """Guess the Song: up to 10 songs both know (else like what they know)."""
+                avoid: set[str] | None = None, lyrics_for=None) -> list[dict]:
+    """Guess the Song: up to 10 songs both know (else like what they know).
+    Within the same tier, songs with synced lyrics come first, so the clip
+    can be placed on singing. [lyrics_for](track) gives a track's lyric lines."""
     rng = rng or random.Random()
     avoid = avoid or set()
     taste = Taste(db, idx, a, b)
@@ -126,14 +156,36 @@ def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
         return []
     tiers = {t.id: taste.song_tier(t) for t in tracks}
     ordered = sorted(tracks, key=lambda t: (tiers[t.id], t.id in avoid, rng.random()))
+    sung_of: dict[str, list[int]] = {}
+
+    def sung(t) -> list[int]:
+        if t.id not in sung_of:
+            try:
+                sung_of[t.id] = sung_starts(lyrics_for(t)) if lyrics_for else []
+            except Exception:
+                sung_of[t.id] = []
+        return sung_of[t.id]
+
     picked, titles = [], set()
-    for t in ordered:
-        key = fold(t.title)
-        if key in titles:
-            continue
-        titles.add(key)
-        picked.append(t)
-        if len(picked) == ROUNDS:
+    checks = 0
+    for tier in sorted({tiers[t.id] for t in ordered}):
+        group = [t for t in ordered if tiers[t.id] == tier and fold(t.title) not in titles]
+        need = ROUNDS - len(picked)
+        # Look at a handful more than needed, then take the ones with synced singing first.
+        looked = []
+        for t in group:
+            if fold(t.title) in {fold(x.title) for x in looked}:
+                continue
+            looked.append(t)
+            checks += 1
+            sung(t)
+            if len(looked) >= need * 3 or checks > 400:
+                break
+        looked.sort(key=lambda t: (not sung(t), t.id in avoid))
+        for t in looked[:need]:
+            titles.add(fold(t.title))
+            picked.append(t)
+        if len(picked) >= ROUNDS:
             break
 
     rounds = []
@@ -150,13 +202,7 @@ def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
             continue
         options = [o.id for o in wrong] + [t.id]
         rng.shuffle(options)
-        d = t.duration_ms
-        if d <= CLIP_MS:
-            start = 0
-        else:
-            lo = int(d * 0.25)
-            hi = max(lo, int(d * 0.70) - CLIP_MS)
-            start = min(rng.randint(lo, hi), d - CLIP_MS)
+        start = clip_start(t.duration_ms, sung(t), rng)
         rounds.append({"t": t.id, "s": start, "o": options, "a": options.index(t.id)})
     return rounds
 

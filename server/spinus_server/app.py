@@ -1105,7 +1105,9 @@ class SpinUs:
         avoid = games.recent_items(self.db, me["user_id"], other, kind)
         idx = self.library.index
         if kind == "song":
-            rounds = games.pick_rounds(self.db, idx, me["user_id"], other, avoid=avoid)
+            rounds = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: games.pick_rounds(self.db, idx, me["user_id"], other, avoid=avoid,
+                                                lyrics_for=self.library.lyrics_for))
         else:
             rounds = games.pick_cover_rounds(self.db, idx, me["user_id"], other, self._album_has_art, avoid=avoid)
         if not rounds:

@@ -112,7 +112,7 @@ private fun DemoRound(which: String) {
                             Box(Modifier.padding(horizontal = 90.dp)) { TimerBar(elapsed, 15f) }
                         }
                     } else {
-                        SpinningRecord(playing = true, elapsed = elapsed, clipSec = 8f, maxSec = 15f, label = GameColors.letters[0])
+                        SpinningRecord(playing = true, elapsed = elapsed, clipSec = 15f, maxSec = 15f, label = GameColors.letters[0])
                     }
                 }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -169,7 +169,7 @@ private fun DemoGamesTab() {
         Spacer(Modifier.height(12.dp))
         Text("Friends", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        GameCard(kind = "song", title = "Guess the Song", chip = "10 ROUNDS · 8S",
+        GameCard(kind = "song", title = "Guess the Song", chip = "10 ROUNDS · 15S",
             about = "Songs you both know, from the middle. Fastest right answer wins the round.",
             enabled = true, left = 2, onNew = {}, onPractice = {})
         GameCard(kind = "cover", title = "Cover Reveal", chip = "5 ROUNDS · BLUR",

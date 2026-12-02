@@ -463,7 +463,7 @@ private fun RoundView(
                         color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (elapsed < clipSec) "Listen…" else "Name that song!",
+                        if (elapsed < 3f) "Listen…" else "Name that song!",
                         fontWeight = FontWeight.Black, fontSize = 22.sp
                     )
                 }

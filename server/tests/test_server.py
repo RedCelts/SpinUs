@@ -1103,3 +1103,21 @@ async def test_notifications_avatars_and_daily_limit(client):
     assert img.status == 200 and Image.open(io.BytesIO(await img.read())).size == (512, 512)
     await j(client, "/api/me/avatar", h, 204, "DELETE")
     assert (await client.get(f"/api/users/{me['user']['id']}/avatar", headers=fh)).status == 404
+
+
+def test_clip_lands_on_singing():
+    import random as _r
+    import spinus_server.games as gm
+    lines = [{"text": "", "startMs": 0}, {"text": "(Instrumental)", "startMs": 5000}]
+    lines += [{"text": f"line {i}", "startMs": 60_000 + i * 4000} for i in range(20)]   # sung 60s-136s
+    sung = gm.sung_starts(lines)
+    assert sung[0] == 60_000 and 5000 not in sung
+    for seed in range(30):
+        s = gm.clip_start(240_000, sung, _r.Random(seed))
+        # Starts just before a sung line, and the 15 s clip holds more singing.
+        assert any(0 <= x - s <= 600 for x in sung)
+        assert sum(1 for x in sung if s <= x < s + gm.CLIP_MS) >= 2
+    # No synced lyrics: the middle of the song.
+    s = gm.clip_start(200_000, [], _r.Random(1))
+    assert 60_000 <= s <= 110_000
+    assert gm.sung_starts([{"text": "plain"}]) == []
