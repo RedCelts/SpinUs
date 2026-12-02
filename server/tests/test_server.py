@@ -920,3 +920,29 @@ async def test_guess_the_song(client):
     g2 = await j(client, "/api/games", h, 201, "POST", {"friendId": fid})
     await j(client, f"/api/games/{g2['id']}", h, 409, "DELETE")
     await j(client, f"/api/games/{g2['id']}", fh, 204, "DELETE")
+
+
+async def test_games_expire_after_48_hours(client):
+    import spinus_server.games as games_mod
+    h, me = await login(client)
+    await j(client, "/api/users", h, 201, "POST", {"name": "Friend", "password": "pw2", "temporary": False})
+    fh, fb = await login(client, "Friend", "pw2", "phone-2")
+    fid = fb["user"]["id"]
+    await befriend(client, h, fh, fid)
+    db = client.server_obj.db
+    g1 = await j(client, "/api/games", h, 201, "POST", {"friendId": fid})   # nobody plays
+    g2 = await j(client, "/api/games", h, 201, "POST", {"friendId": fid})   # only I play
+    rounds = games_mod.get(db, g2["id"])["rounds"]
+    for i, rd in enumerate(rounds):
+        await j(client, f"/api/games/{g2['id']}/answer", h, 200, "POST", {"round": i, "choice": rd["a"], "ms": 2000})
+    assert g2["expiresAt"].endswith("Z")
+    db.x("UPDATE games SET created = created - ?", (games_mod.EXPIRE_S + 1,))
+    lst = await j(client, "/api/games", h)
+    ids = {g["id"]: g for g in lst["items"]}
+    assert g1["id"] not in ids                      # unstarted challenge is gone
+    g = ids[g2["id"]]
+    assert g["status"] == "done" and g["expired"] and g["result"] == "win"
+    assert lst["records"][0]["wins"] == 1
+    # The friend can't play it any more.
+    await j(client, f"/api/games/{g2['id']}/answer", fh, 409, "POST", {"round": 0, "choice": 0, "ms": 1})
+    assert (await j(client, "/api/recommendations/unread", fh))["games"] == 0

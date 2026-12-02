@@ -760,7 +760,8 @@ class SpinUsClient(
             id = getString("id"), opponentId = opp.optString("id"), opponentName = opp.optString("name"),
             rounds = optInt("rounds"), status = optString("status"), iChallenged = optBoolean("iChallenged"),
             myAnswered = optInt("myAnswered"), theirAnswered = optInt("theirAnswered"),
-            myScore = optInt("myScore"), theirScore = optInt("theirScore"), result = optStringOrNull("result")
+            myScore = optInt("myScore"), theirScore = optInt("theirScore"), result = optStringOrNull("result"),
+            expiresAt = optStringOrNull("expiresAt"), expired = optBoolean("expired")
         )
     }
 

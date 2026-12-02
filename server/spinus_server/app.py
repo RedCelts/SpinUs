@@ -1000,6 +1000,8 @@ class SpinUs:
             "rounds": len(g["rounds"]), "status": self._game_status(g, uid), "iChallenged": g["player_a"] == uid,
             "myAnswered": me["answered"], "theirAnswered": them["answered"],
             "myScore": me["won"], "theirScore": their_won, "result": result,
+            "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(g["created"] + games.EXPIRE_S)),
+            "expired": games.expired(g),
         }
 
     def _game_for(self, request) -> dict:
@@ -1017,6 +1019,13 @@ class SpinUs:
 
     async def games_list(self, request):
         uid = self.uid(request)
+        # Clips of games that ended (finished or expired) aren't needed any more.
+        clips = self.cache / "clips"
+        if clips.is_dir():
+            cutoff = time.time() - games.EXPIRE_S - 3600
+            for f in clips.glob("*.mp3"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
         items, records = [], {}
         for g in games.games_of(self.db, uid):
             summary = self._game_summary(g, uid)
@@ -1123,6 +1132,8 @@ class SpinUs:
             return json_response({"error": "round, choice and ms are numbers"}, status=400)
         if not 0 <= n < len(g["rounds"]):
             raise web.HTTPNotFound()
+        if g.get("finished") and (uid, n) not in g["answers"]:
+            return json_response({"error": "this game has expired"}, status=410)
         was_done = bool(g.get("finished"))
         a = games.answer(self.db, g, uid, n, choice, ms)
         if a is None:

@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +81,7 @@ fun FriendsScreen(
     var reload by remember { mutableStateOf(0) }
     var gamesData by remember { mutableStateOf<com.oniel.music.data.GamesOverview?>(null) }
     var pickOpponent by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(0) }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -165,6 +167,20 @@ fun FriendsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                val myTurn = gamesData?.myTurn ?: 0
+                androidx.compose.material3.TabRow(
+                    selectedTabIndex = tab,
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent
+                ) {
+                    androidx.compose.material3.Tab(selected = tab == 0, onClick = { tab = 0 },
+                        text = { Text(stringResource(R.string.friends_title)) })
+                    androidx.compose.material3.Tab(selected = tab == 1, onClick = { tab = 1 },
+                        text = { Text(if (myTurn > 0) "Games ($myTurn)" else "Games") })
+                }
+            }
+
+            if (tab == 0) item {
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.FilledTonalButton(onClick = { showAdd = true }) {
                         Text(stringResource(R.string.friend_add))
@@ -178,69 +194,70 @@ fun FriendsScreen(
                 }
             }
 
-            // ---- Guess the Song
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "\uD83C\uDFAE Guess the Song",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    androidx.compose.material3.Button(
-                        onClick = { pickOpponent = true },
-                        enabled = friends.isNotEmpty() && !starting
-                    ) { Text("New game") }
-                }
-                Text(
-                    "10 songs you both know, 5 seconds each. Fastest right answer wins the round.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            val gameList = gamesData?.games.orEmpty()
-            val active = gameList.filter { it.status != "done" }
-            val finished = gameList.filter { it.status == "done" }.take(5)
-            items(active, key = { "g-" + it.id }) { g ->
-                GameRow(
-                    g = g,
-                    onOpen = { onOpenGame(g.id) },
-                    onDecline = if (g.status == "your-turn" && !g.iChallenged && g.myAnswered == 0) {
-                        { friendAction { client.declineGame(g.id) } }
-                    } else null
-                )
-            }
-            items(finished, key = { "gd-" + it.id }) { g -> GameRow(g = g, onOpen = { onOpenGame(g.id) }) }
-            val records = gamesData?.records.orEmpty()
-            if (records.isNotEmpty()) {
+            if (tab == 1) {
+                // ---- Guess the Song
                 item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "\uD83C\uDFAE Guess the Song",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.Button(
+                            onClick = { pickOpponent = true },
+                            enabled = friends.isNotEmpty() && !starting
+                        ) { Text("New game") }
+                    }
                     Text(
-                        "Records",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp)
+                        "10 songs you both know, 5 seconds each. Fastest right answer wins the round.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                items(records, key = { "r-" + it.friendId }) { r ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(r.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                val gameList = gamesData?.games.orEmpty()
+                val active = gameList.filter { it.status != "done" }
+                val finished = gameList.filter { it.status == "done" }.take(5)
+                items(active, key = { "g-" + it.id }) { g ->
+                    GameRow(
+                        g = g,
+                        onOpen = { onOpenGame(g.id) },
+                        onDecline = if (g.status == "your-turn" && !g.iChallenged && g.myAnswered == 0) {
+                            { friendAction { client.declineGame(g.id) } }
+                        } else null
+                    )
+                }
+                items(finished, key = { "gd-" + it.id }) { g -> GameRow(g = g, onOpen = { onOpenGame(g.id) }) }
+                val records = gamesData?.records.orEmpty()
+                if (records.isNotEmpty()) {
+                    item {
                         Text(
-                            "${r.wins}W  ${r.losses}L" + if (r.draws > 0) "  ${r.draws}D" else "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = when {
-                                r.wins > r.losses -> androidx.compose.ui.graphics.Color(0xFF66BB6A)
-                                r.wins < r.losses -> androidx.compose.ui.graphics.Color(0xFFEF5350)
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
+                            "Records",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp)
                         )
                     }
+                    items(records, key = { "r-" + it.friendId }) { r ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(r.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${r.wins}W  ${r.losses}L" + if (r.draws > 0) "  ${r.draws}D" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when {
+                                    r.wins > r.losses -> androidx.compose.ui.graphics.Color(0xFF66BB6A)
+                                    r.wins < r.losses -> androidx.compose.ui.graphics.Color(0xFFEF5350)
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
                 }
-            }
-
+            } else {
             if (requests.incoming.isNotEmpty()) {
                 item { FriendsSectionTitle(stringResource(R.string.friend_requests)) }
                 items(requests.incoming, key = { "in-" + it.id }) { f ->
@@ -350,6 +367,7 @@ fun FriendsScreen(
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
+            }
         }
     }
 
@@ -425,6 +443,15 @@ fun FriendsScreen(
     }
 }
 
+/** " · ends in 5h" from the game's ISO expiry time. */
+private fun expiresIn(iso: String?): String {
+    val at = try { java.time.Instant.parse(iso ?: return "").toEpochMilli() } catch (e: Exception) { return "" }
+    val left = at - System.currentTimeMillis()
+    if (left <= 0) return " · ending"
+    val h = left / 3_600_000
+    return if (h >= 1) " · ends in ${h}h" else " · ends in ${left / 60_000 + 1}m"
+}
+
 @Composable
 private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onDecline: (() -> Unit)? = null) {
     Row(
@@ -439,11 +466,11 @@ private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onD
         Column(Modifier.weight(1f)) {
             Text("vs ${g.opponentName}", style = MaterialTheme.typography.bodyLarge)
             val line = when (g.status) {
-                "your-turn" -> if (g.myAnswered == 0) {
+                "your-turn" -> (if (g.myAnswered == 0) {
                     if (g.iChallenged) "Ready to play" else "${g.opponentName} challenged you"
-                } else "Your turn · ${g.myAnswered}/${g.rounds}"
-                "waiting" -> "Waiting for ${g.opponentName} · ${g.theirAnswered}/${g.rounds}"
-                else -> when (g.result) {
+                } else "Your turn · ${g.myAnswered}/${g.rounds}") + expiresIn(g.expiresAt)
+                "waiting" -> "Waiting for ${g.opponentName} · ${g.theirAnswered}/${g.rounds}" + expiresIn(g.expiresAt)
+                else -> (if (g.expired) "Expired · " else "") + when (g.result) {
                     "win" -> "You won ${g.myScore}–${g.theirScore}"
                     "loss" -> "You lost ${g.myScore}–${g.theirScore}"
                     else -> "Draw ${g.myScore}–${g.theirScore}"

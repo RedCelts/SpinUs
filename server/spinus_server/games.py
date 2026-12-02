@@ -21,6 +21,8 @@ ROUNDS = 10
 CHOICES = 4
 CLIP_MS = 5_000
 MAX_MS = 15_000  # time allowed to answer, from the clip starting
+EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
+EXPIRED = -2  # choice recorded for rounds not played before the game expired
 
 
 def _known(plays: dict, favs: set, tid: str) -> tuple[bool, bool]:
@@ -132,7 +134,37 @@ def create(db, a: str, b: str, rounds: list[dict]) -> str:
     return gid
 
 
+def expire(db, now: float | None = None) -> list[str]:
+    """End games older than 48 hours. Rounds not played count as wrong; a
+    challenge nobody started is just removed. Returns the ids that ended."""
+    now = now or time.time()
+    ended = []
+    for row in db.q("SELECT id, player_a, player_b, rounds FROM games WHERE finished IS NULL AND created < ?",
+                    (now - EXPIRE_S,)):
+        answered = {(r["user_id"], r["round"]) for r in
+                    db.q("SELECT user_id, round FROM game_answers WHERE game_id=?", (row["id"],))}
+        if not answered:
+            delete(db, row["id"])
+            ended.append(row["id"])
+            continue
+        n = len(json.loads(row["rounds"]))
+        with db.lock:
+            for p in (row["player_a"], row["player_b"]):
+                for i in range(n):
+                    if (p, i) not in answered:
+                        db.conn.execute("INSERT OR IGNORE INTO game_answers VALUES (?,?,?,?,?,?,?)",
+                                        (row["id"], p, i, EXPIRED, MAX_MS, 0, now))
+            db.conn.execute("UPDATE games SET finished=? WHERE id=?", (now, row["id"]))
+        ended.append(row["id"])
+    return ended
+
+
 def get(db, gid: str) -> dict | None:
+    expire(db)
+    return _load(db, gid)
+
+
+def _load(db, gid: str) -> dict | None:
     rows = db.q("SELECT * FROM games WHERE id=?", (gid,))
     if not rows:
         return None
@@ -145,9 +177,10 @@ def get(db, gid: str) -> dict | None:
 
 
 def games_of(db, uid: str) -> list[dict]:
+    expire(db)
     ids = [r["id"] for r in db.q("SELECT id FROM games WHERE player_a=? OR player_b=? ORDER BY created DESC",
                                  (uid, uid))]
-    return [g for g in (get(db, i) for i in ids) if g]
+    return [g for g in (_load(db, i) for i in ids) if g]
 
 
 def recent_tracks(db, a: str, b: str, games: int = 3) -> set[str]:
@@ -192,6 +225,10 @@ def round_winner(g: dict, rnd: int) -> str | None:
     if y["correct"]:
         return b
     return None
+
+
+def expired(g: dict) -> bool:
+    return any(a["choice"] == EXPIRED for a in g["answers"].values())
 
 
 def score(g: dict) -> dict:

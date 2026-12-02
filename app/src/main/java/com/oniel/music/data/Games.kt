@@ -14,7 +14,11 @@ data class GameSummary(
     val myScore: Int,
     val theirScore: Int,
     /** "win", "loss", "draw" once both finished, else null. */
-    val result: String?
+    val result: String?,
+    /** ISO time the game ends (48 hours after the challenge). */
+    val expiresAt: String? = null,
+    /** Ended by running out of time rather than both playing. */
+    val expired: Boolean = false
 )
 
 /** Wins / losses / draws against one friend. */

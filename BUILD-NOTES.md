@@ -879,3 +879,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - A round goes to the fastest right answer (+10 XP); the game to whoever won more rounds, then more right answers, then less total time (+50 XP). Both count toward listener levels.
 - Record (W/L/D) against each friend; finished games open as a review (play any of the songs).
 - Clips are cut on the server (the song id never reaches the phone); leaving mid-clip counts as out of time. Needs server 1.6.0 (ffmpeg, included in the Docker image).
+
+## v2.6.5 — Games tab, choices after the clip starts, 48-hour games (server 1.6.1)
+- Friends tab now has two tabs: Friends and Games (shows how many are your turn).
+- In a round, the 4 choices only appear once the clip starts playing ("Get ready…" during 3-2-1).
+- Games end 48 hours after the challenge: rounds not played count as wrong and the game is scored; a challenge nobody started is removed. The list shows "ends in Xh"; expired games say so in the review.

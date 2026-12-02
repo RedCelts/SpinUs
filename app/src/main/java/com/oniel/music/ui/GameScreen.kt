@@ -356,7 +356,16 @@ private fun RoundView(
             )
         }
         Spacer(Modifier.height(16.dp))
-        round.options.forEachIndexed { i, opt ->
+        // The choices only appear once the clip is playing.
+        if (phase == Phase.COUNTDOWN) {
+            Text(
+                "Get ready…",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 24.dp)
+            )
+        }
+        if (phase != Phase.COUNTDOWN) round.options.forEachIndexed { i, opt ->
             val answer = result?.answer
             val border = when {
                 answer == null -> MaterialTheme.colorScheme.outline
@@ -441,12 +450,17 @@ private fun Summary(g: GameDetail, client: SpinUsClient, onPlayTrack: (Track) ->
                     "draw" -> "It's a draw" to MaterialTheme.colorScheme.primary
                     else -> "Waiting for ${s.opponentName}" to MaterialTheme.colorScheme.primary
                 }
+                if (s.expired) {
+                    Text("Game expired after 48 hours: rounds not played count as wrong",
+                        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(headline, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = color)
                 Spacer(Modifier.height(4.dp))
                 Text("You ${s.myScore} – ${s.theirScore} ${s.opponentName}", style = MaterialTheme.typography.titleMedium)
                 if (s.result == null) {
                     Text(
-                        "${s.opponentName} has played ${s.theirAnswered} of ${s.rounds}. You'll get a note when they finish.",
+                        "${s.opponentName} has played ${s.theirAnswered} of ${s.rounds}. You'll get a note when they finish. Games end 48 hours after the challenge.",
                         style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -496,6 +510,7 @@ private fun Summary(g: GameDetail, client: SpinUsClient, onPlayTrack: (Track) ->
 
 private fun answerText(a: GameAnswer?): String = when {
     a == null -> "—"
+    a.choice == -2 -> "didn't play"
     a.choice < 0 -> "time"
     a.correct -> secs(a.ms)
     else -> "wrong"
