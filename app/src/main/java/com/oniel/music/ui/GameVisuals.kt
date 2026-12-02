@@ -94,7 +94,12 @@ private val gameScheme = darkColorScheme(
 
 @Composable
 fun GameTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = gameScheme, typography = MaterialTheme.typography, content = content)
+    MaterialTheme(colorScheme = gameScheme, typography = MaterialTheme.typography) {
+        // White text and icons on the dark stage (there's no Surface to set it).
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides Color.White, content = content
+        )
+    }
 }
 
 /**
