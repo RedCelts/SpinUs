@@ -889,3 +889,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - Friends, requests, recommendations and games load separately, so one failing no longer leaves the whole tab empty.
 - If the server isn't reachable yet (e.g. right after reopening the app, before Tailscale connects), it keeps retrying and shows "Can't reach the server right now. Retrying…" with a Retry button.
 - The last lists seen show immediately when returning to the tab.
+
+## v2.7.0 — Cover Reveal, smarter Guess the Song picks (server 1.7.0)
+- Guess the Song now picks songs you both play or like first; if there aren't 10, songs like what you both know (by artists one knows and the other plays, by artists you both play, then in genres you both play). Wrong choices are similar songs: same genre, same artist, same era, songs you know.
+- New game, Cover Reveal: 5 album covers you both know (else like what you know). Each starts very blurry and comes into focus over ~12 s; name the album or the artist (4 similar choices). Same rules and XP as Guess the Song (fastest right answer wins the round, +10 XP; game +50 XP), 48-hour limit, W/L record.
+- Games tab: a card for each game with New game; Play next to a friend asks which game.

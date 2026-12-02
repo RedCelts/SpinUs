@@ -1,4 +1,4 @@
-"""Guess the Song: a turn-based game between two friends.
+"""Guess the Song and Cover Reveal: turn-based games between two friends.
 
 The challenger's server picks up to 10 songs both players know (liked or
 played by both first, then songs either one plays a lot, then anything
@@ -25,33 +25,99 @@ EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
 EXPIRED = -2  # choice recorded for rounds not played before the game expired
 
 
-def _known(plays: dict, favs: set, tid: str) -> tuple[bool, bool]:
-    """(knows it, knows it well) for one player."""
-    n = plays.get(tid, (0, None))[0]
-    fav = tid in favs
-    return (n > 0 or fav), (n >= 3 or fav)
+class Taste:
+    """What two players know: songs each played or liked, and the artists and
+    genres those songs are by. Used to pick songs/albums they both know (or
+    that are like what they both know) and similar-sounding wrong answers."""
+
+    def __init__(self, db, idx, a: str, b: str):
+        self.idx = idx
+        self.known = []  # per player: set of track ids
+        self.artists = []  # per player: set of folded artist names
+        self.genres = []  # per player: set of folded genres
+        for uid in (a, b):
+            plays, favs = db.plays(uid), db.favorites(uid)
+            ids = {tid for tid, (n, _) in plays.items() if n > 0} | set(favs)
+            # Albums and artists can be liked too: count their songs as known.
+            for fid in favs:
+                if alb := idx.albums.get(fid):
+                    ids.update(alb.track_ids)
+                elif art := idx.artists.get(fid):
+                    ids.update(art.track_ids)
+            ids = {t for t in ids if t in idx.tracks}
+            self.known.append(ids)
+            self.artists.append({fold(x) for t in ids for x in (idx.tracks[t].artists or [idx.tracks[t].album_artist]) if x})
+            self.genres.append({fold(g) for t in ids for g in idx.tracks[t].genres})
+
+    @staticmethod
+    def _names(t) -> set[str]:
+        return {fold(x) for x in (t.artists or [t.album_artist]) if x}
+
+    def song_tier(self, t) -> int:
+        """0 both know it · 1 one knows it, by an artist the other knows ·
+        2 by an artist both know · 3 one knows it, in a genre the other knows ·
+        4 in a genre both know · 5 one of them knows it · 6 the rest."""
+        ka, kb = t.id in self.known[0], t.id in self.known[1]
+        names, genres = self._names(t), {fold(g) for g in t.genres}
+        aa, ab = bool(names & self.artists[0]), bool(names & self.artists[1])
+        ga, gb = bool(genres & self.genres[0]), bool(genres & self.genres[1])
+        if ka and kb:
+            return 0
+        if (ka and ab) or (kb and aa):
+            return 1
+        if aa and ab:
+            return 2
+        if (ka and gb) or (kb and ga):
+            return 3
+        if ga and gb:
+            return 4
+        if ka or kb:
+            return 5
+        return 6
+
+    def album_tier(self, alb) -> int:
+        tiers = [self.song_tier(self.idx.tracks[t]) for t in alb.track_ids if t in self.idx.tracks]
+        return min(tiers) if tiers else 6
+
+
+def _similarity(x_genres: set, x_names: set, x_year, o_genres: set, o_names: set, o_year, familiar: bool) -> float:
+    score = 0.0
+    if x_genres & o_genres:
+        score += 3
+    if x_names & o_names:
+        score += 2
+    if x_year and o_year and abs(x_year - o_year) <= 5:
+        score += 1
+    if familiar:
+        score += 1
+    return score
+
+
+def _pick_similar(answer_key: str, candidates: list, sim, key, rng: random.Random, n: int = CHOICES - 1) -> list:
+    """n candidates most like the answer (with a little shuffle), distinct by key."""
+    ranked = sorted(candidates, key=lambda c: -(sim(c) + rng.random() * 1.5))
+    out, seen = [], {answer_key}
+    for c in ranked:
+        k = key(c)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(c)
+        if len(out) == n:
+            break
+    return out
 
 
 def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
                 avoid: set[str] | None = None) -> list[dict]:
+    """Guess the Song: up to 10 songs both know (else like what they know)."""
     rng = rng or random.Random()
     avoid = avoid or set()
-    pa, pb = db.plays(a), db.plays(b)
-    fa, fb = db.favorites(a), db.favorites(b)
+    taste = Taste(db, idx, a, b)
     tracks = [t for t in idx.tracks.values() if t.duration_ms >= 1_000 and t.title]
-
-    def tier(t) -> int:
-        ka, wa = _known(pa, fa, t.id)
-        kb, wb = _known(pb, fb, t.id)
-        if ka and kb:
-            return 0
-        if wa or wb:
-            return 1
-        if ka or kb:
-            return 2
-        return 3
-
-    tiers = {t.id: tier(t) for t in tracks}
+    if len(tracks) < CHOICES:
+        return []
+    tiers = {t.id: taste.song_tier(t) for t in tracks}
     ordered = sorted(tracks, key=lambda t: (tiers[t.id], t.id in avoid, rng.random()))
     picked, titles = [], set()
     for t in ordered:
@@ -62,29 +128,20 @@ def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
         picked.append(t)
         if len(picked) == ROUNDS:
             break
-    if len(tracks) < CHOICES or not picked:
-        return []
 
     rounds = []
     for t in picked:
-        key = fold(t.title)
-        genres = {fold(g) for g in t.genres}
-        others = [o for o in tracks if fold(o.title) != key]
-        # Plausible wrong answers: songs they know or of the same genre first.
-        others.sort(key=lambda o: (0 if tiers[o.id] <= 2 or genres & {fold(g) for g in o.genres} else 1,
-                                   rng.random()))
-        wrong, seen = [], {key}
-        for o in others:
-            k = fold(o.title)
-            if k in seen:
-                continue
-            seen.add(k)
-            wrong.append(o.id)
-            if len(wrong) == CHOICES - 1:
-                break
+        tg, tn = {fold(g) for g in t.genres}, Taste._names(t)
+        # Wrong answers that sound like the right one: same genre, same artist,
+        # same era, songs they know.
+        wrong = _pick_similar(
+            fold(t.title), [o for o in tracks if o.id != t.id],
+            lambda o: _similarity(tg, tn, t.year, {fold(g) for g in o.genres}, Taste._names(o), o.year,
+                                  tiers[o.id] <= 4),
+            lambda o: fold(o.title), rng)
         if len(wrong) < CHOICES - 1:
             continue
-        options = wrong + [t.id]
+        options = [o.id for o in wrong] + [t.id]
         rng.shuffle(options)
         d = t.duration_ms
         if d <= CLIP_MS:
@@ -97,6 +154,72 @@ def pick_rounds(db, idx, a: str, b: str, rng: random.Random | None = None,
     return rounds
 
 
+COVER_ROUNDS = 5
+
+
+def pick_cover_rounds(db, idx, a: str, b: str, has_art, rng: random.Random | None = None,
+                      avoid: set[str] | None = None) -> list[dict]:
+    """Cover Reveal: 5 album covers they both know (else like what they know).
+    Each round asks for the album or the artist, with 4 similar choices."""
+    rng = rng or random.Random()
+    avoid = avoid or set()
+    taste = Taste(db, idx, a, b)
+    albums = [al for al in idx.albums.values() if al.name and al.track_ids]
+    if len(albums) < 2:
+        return []
+    tiers = {al.id: taste.album_tier(al) for al in albums}
+    ordered = sorted(albums, key=lambda al: (tiers[al.id], al.id in avoid, rng.random()))
+    picked, names, artists_used = [], set(), set()
+    for al in ordered:
+        k = fold(al.name)
+        if k in names or not has_art(al):
+            continue
+        # Prefer different artists across rounds.
+        if fold(al.artist) in artists_used and len(ordered) > COVER_ROUNDS * 2 and tiers[al.id] > 0:
+            continue
+        names.add(k)
+        artists_used.add(fold(al.artist))
+        picked.append(al)
+        if len(picked) == COVER_ROUNDS:
+            break
+
+    all_artists = {}
+    for al in albums:
+        if al.artist:
+            all_artists.setdefault(fold(al.artist), (al.artist, set()))[1].update(fold(g) for g in al.genres)
+    known_artists = taste.artists[0] | taste.artists[1]
+
+    rounds = []
+    for al in picked:
+        ag, an = {fold(g) for g in al.genres}, {fold(al.artist)}
+        ask_artist = len(all_artists) >= CHOICES and rng.random() < 0.5
+        if ask_artist:
+            key = fold(al.artist)
+            cands = [(k, v) for k, v in all_artists.items() if k != key]
+            wrong = _pick_similar(key, cands,
+                                  lambda kv: (3 if ag & kv[1][1] else 0) + (1 if kv[0] in known_artists else 0),
+                                  lambda kv: kv[0], rng)
+            if len(wrong) == CHOICES - 1:
+                labels = [{"title": v[0], "artist": ""} for _, v in wrong] + [{"title": al.artist, "artist": ""}]
+                order = list(range(CHOICES))
+                rng.shuffle(order)
+                rounds.append({"k": "artist", "al": al.id, "ol": [labels[i] for i in order],
+                               "a": order.index(CHOICES - 1)})
+                continue
+        wrong = _pick_similar(
+            fold(al.name), [o for o in albums if o.id != al.id],
+            lambda o: _similarity(ag, an, al.year, {fold(g) for g in o.genres}, {fold(o.artist)}, o.year,
+                                  tiers[o.id] <= 4),
+            lambda o: fold(o.name), rng)
+        if len(wrong) < CHOICES - 1:
+            continue
+        labels = [{"title": o.name, "artist": o.artist} for o in wrong] + [{"title": al.name, "artist": al.artist}]
+        order = list(range(CHOICES))
+        rng.shuffle(order)
+        rounds.append({"k": "album", "al": al.id, "ol": [labels[i] for i in order], "a": order.index(CHOICES - 1)})
+    return rounds
+
+
 # ---------------------------------------------------------------- storage
 
 SCHEMA = """
@@ -106,7 +229,8 @@ CREATE TABLE IF NOT EXISTS games (
   player_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   player_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   rounds TEXT NOT NULL,
-  finished REAL
+  finished REAL,
+  kind TEXT NOT NULL DEFAULT 'song'
 );
 CREATE INDEX IF NOT EXISTS games_a ON games(player_a);
 CREATE INDEX IF NOT EXISTS games_b ON games(player_b);
@@ -126,11 +250,15 @@ CREATE TABLE IF NOT EXISTS game_answers (
 def install(db):
     with db.lock:
         db.conn.executescript(SCHEMA)
+        cols = {r[1] for r in db.conn.execute("PRAGMA table_info(games)")}
+        if "kind" not in cols:
+            db.conn.execute("ALTER TABLE games ADD COLUMN kind TEXT NOT NULL DEFAULT 'song'")
 
 
-def create(db, a: str, b: str, rounds: list[dict]) -> str:
+def create(db, a: str, b: str, rounds: list[dict], kind: str = "song") -> str:
     gid = secrets.token_hex(10)
-    db.x("INSERT INTO games VALUES (?,?,?,?,?,NULL)", (gid, time.time(), a, b, json.dumps(rounds)))
+    db.x("INSERT INTO games (id, created, player_a, player_b, rounds, finished, kind) VALUES (?,?,?,?,?,NULL,?)",
+         (gid, time.time(), a, b, json.dumps(rounds), kind))
     return gid
 
 
@@ -183,10 +311,12 @@ def games_of(db, uid: str) -> list[dict]:
     return [g for g in (_load(db, i) for i in ids) if g]
 
 
-def recent_tracks(db, a: str, b: str, games: int = 3) -> set[str]:
-    rows = db.q("""SELECT rounds FROM games WHERE (player_a=? AND player_b=?) OR (player_a=? AND player_b=?)
-                   ORDER BY created DESC LIMIT ?""", (a, b, b, a, games))
-    return {r["t"] for row in rows for r in json.loads(row["rounds"])}
+def recent_items(db, a: str, b: str, kind: str = "song", games: int = 3) -> set[str]:
+    """Songs (or albums) used in their last few games of this kind, to vary the next one."""
+    rows = db.q("""SELECT rounds FROM games WHERE kind=? AND
+                   ((player_a=? AND player_b=?) OR (player_a=? AND player_b=?))
+                   ORDER BY created DESC LIMIT ?""", (kind, a, b, b, a, games))
+    return {r.get("t") or r.get("al") for row in rows for r in json.loads(row["rounds"])}
 
 
 def answer(db, g: dict, uid: str, rnd: int, choice: int, ms: int) -> dict | None:

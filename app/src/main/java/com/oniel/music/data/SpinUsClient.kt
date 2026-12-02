@@ -761,12 +761,18 @@ class SpinUsClient(
             rounds = optInt("rounds"), status = optString("status"), iChallenged = optBoolean("iChallenged"),
             myAnswered = optInt("myAnswered"), theirAnswered = optInt("theirAnswered"),
             myScore = optInt("myScore"), theirScore = optInt("theirScore"), result = optStringOrNull("result"),
-            expiresAt = optStringOrNull("expiresAt"), expired = optBoolean("expired")
+            expiresAt = optStringOrNull("expiresAt"), expired = optBoolean("expired"),
+            kind = optString("kind", "song").ifBlank { "song" }
         )
     }
 
     private fun JSONObject?.toGameAnswer(): GameAnswer? =
         this?.let { GameAnswer(it.optInt("choice", -1), it.optInt("ms"), it.optBoolean("correct")) }
+
+    private fun JSONObject?.toReveal(): GameReveal? = this?.let {
+        GameReveal(it.optString("title"), it.optString("subtitle"), it.optStringOrNull("imageId"),
+            it.optStringOrNull("imageTag"))
+    }
 
     private fun JSONObject?.toTrackOrNull(): Track? =
         this?.let { JSONArray().put(it).toTrackList().firstOrNull() }
@@ -788,9 +794,9 @@ class SpinUsClient(
         )
     }
 
-    /** Challenge a friend: the server picks the songs. */
-    suspend fun newGame(friendId: String): GameSummary {
-        val body = JSONObject().put("friendId", friendId)
+    /** Challenge a friend to "song" (Guess the Song) or "cover" (Cover Reveal): the server picks the rounds. */
+    suspend fun newGame(friendId: String, kind: String = "song"): GameSummary {
+        val body = JSONObject().put("friendId", friendId).put("kind", kind)
         val res = executeRaw(authedRequest("/api/games").post(body.json()).build(), "new game")
             ?: throw IOException("new game failed")
         return JSONObject(res).toGameSummary()
@@ -816,15 +822,18 @@ class SpinUsClient(
                     answer = if (r.has("answer")) r.optInt("answer") else null,
                     track = r.optJSONObject("track").toTrackOrNull(),
                     theirs = r.optJSONObject("theirs").toGameAnswer(),
-                    winner = r.optStringOrNull("winner")
+                    winner = r.optStringOrNull("winner"),
+                    question = r.optString("question", "song").ifBlank { "song" },
+                    reveal = r.optJSONObject("reveal").toReveal()
                 )
             }
         )
     }
 
-    /** Download one round's 5-second clip to [dest] (through Tailscale if that's how the server is reached). */
-    suspend fun downloadGameClip(gameId: String, round: Int, dest: java.io.File) = withContext(Dispatchers.IO) {
-        http.newCall(authedRequest("/api/games/$gameId/clip/$round").get().build()).execute().use { res ->
+    /** Download one round's 5-second clip (or Cover Reveal picture) to [dest] (through Tailscale if that's how the server is reached). */
+    suspend fun downloadGameClip(gameId: String, round: Int, dest: java.io.File, cover: Boolean = false) = withContext(Dispatchers.IO) {
+        val what = if (cover) "cover" else "clip"
+        http.newCall(authedRequest("/api/games/$gameId/$what/$round").get().build()).execute().use { res ->
             if (!res.isSuccessful) throw IOException("clip failed: HTTP ${res.code}")
             val tmp = java.io.File(dest.path + ".part")
             res.body!!.byteStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
@@ -844,7 +853,8 @@ class SpinUsClient(
             track = j.optJSONObject("track").toTrackOrNull(),
             theirs = j.optJSONObject("theirs").toGameAnswer(),
             winner = j.optStringOrNull("winner"),
-            finished = j.optBoolean("finished")
+            finished = j.optBoolean("finished"),
+            reveal = j.optJSONObject("reveal").toReveal()
         )
     }
 

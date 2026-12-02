@@ -174,6 +174,7 @@ class SpinUs:
         r.add_post("/api/games", self.game_new)
         r.add_get("/api/games/{id}", self.game_detail)
         r.add_get("/api/games/{id}/clip/{round}", self.game_clip)
+        r.add_get("/api/games/{id}/cover/{round}", self.game_cover)
         r.add_post("/api/games/{id}/answer", self.game_answer)
         r.add_delete("/api/games/{id}", self.game_decline)
         r.add_get("/api/library/status", self.library_status)
@@ -998,6 +999,7 @@ class SpinUs:
             "id": g["id"], "opponent": {"id": other, "name": self.db.user_name(other) or "?"},
             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(g["created"])),
             "rounds": len(g["rounds"]), "status": self._game_status(g, uid), "iChallenged": g["player_a"] == uid,
+            "kind": g.get("kind") or "song",
             "myAnswered": me["answered"], "theirAnswered": them["answered"],
             "myScore": me["won"], "theirScore": their_won, "result": result,
             "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(g["created"] + games.EXPIRE_S)),
@@ -1012,7 +1014,9 @@ class SpinUs:
         return g
 
     async def _notify_game(self, user_id: str, kind: str, from_name: str, game_id: str):
-        payload = {"type": kind, "from": from_name, "gameId": game_id, "unread": self.unread_total(user_id)}
+        g = games.get(self.db, game_id)
+        payload = {"type": kind, "from": from_name, "gameId": game_id, "unread": self.unread_total(user_id),
+                   "game": (g or {}).get("kind") or "song"}
         for s in list(self.presence.sessions.values()):
             if s.user_id == user_id:
                 await self.presence.send(s.id, payload)
@@ -1051,13 +1055,48 @@ class SpinUs:
         other = str(body.get("friendId", ""))
         if other not in self.db.friend_ids(me["user_id"]):
             return json_response({"error": "you can only challenge friends"}, status=400)
-        avoid = games.recent_tracks(self.db, me["user_id"], other)
-        rounds = games.pick_rounds(self.db, self.library.index, me["user_id"], other, avoid=avoid)
+        kind = str(body.get("kind", "song"))
+        if kind not in ("song", "cover"):
+            return json_response({"error": "kind is song or cover"}, status=400)
+        avoid = games.recent_items(self.db, me["user_id"], other, kind)
+        idx = self.library.index
+        if kind == "song":
+            rounds = games.pick_rounds(self.db, idx, me["user_id"], other, avoid=avoid)
+        else:
+            rounds = games.pick_cover_rounds(self.db, idx, me["user_id"], other, self._album_has_art, avoid=avoid)
         if not rounds:
-            return json_response({"error": "the library needs at least 4 songs"}, status=409)
-        gid = games.create(self.db, me["user_id"], other, rounds)
+            what = "songs" if kind == "song" else "albums with cover art"
+            return json_response({"error": f"the library needs at least 4 {what}"}, status=409)
+        gid = games.create(self.db, me["user_id"], other, rounds, kind)
         await self._notify_game(other, "game-challenge", me["user_name"], gid)
         return json_response(self._game_summary(games.get(self.db, gid), me["user_id"]), status=201)
+
+    def _album_has_art(self, alb) -> bool:
+        if self.library.custom_file("album", alb.id) or alb.cover_file:
+            return True
+        if self.fetcher.path("album", alb.id).is_file():
+            return True
+        return bool(alb.cover_track and embedded_picture(alb.cover_track))
+
+    def _round_options(self, g: dict, r: dict) -> list[dict]:
+        if g.get("kind") == "cover":
+            return r["ol"]
+        return [self._option_json(o) for o in r["o"]]
+
+    def _reveal(self, g: dict, r: dict) -> dict | None:
+        """What the round was: shown once you've answered."""
+        idx = self.library.index
+        if g.get("kind") == "cover":
+            al = idx.albums.get(r["al"])
+            if al is None:
+                return None
+            return {"title": al.name, "subtitle": al.artist, "imageId": al.id, "imageTag": al.image_tag,
+                    "albumId": al.id, "question": r["k"]}
+        t = idx.tracks.get(r["t"])
+        if t is None:
+            return None
+        return {"title": t.title, "subtitle": ", ".join(t.artists) or t.album_artist,
+                "imageId": t.album_id or t.id, "imageTag": t.image_tag, "albumId": t.album_id}
 
     def _option_json(self, tid: str) -> dict:
         t = self.library.index.tracks.get(tid)
@@ -1072,12 +1111,14 @@ class SpinUs:
         rounds = []
         for i, r in enumerate(g["rounds"]):
             mine = g["answers"].get((uid, i))
-            item = {"index": i, "options": [self._option_json(o) for o in r["o"]], "answered": mine is not None}
+            item = {"index": i, "options": self._round_options(g, r), "answered": mine is not None,
+                    "question": r.get("k", "song")}
             if mine is not None:
                 # The answer, the song and their result only once you've answered.
                 item["mine"] = mine
                 item["answer"] = r["a"]
-                t = self.library.index.tracks.get(r["t"])
+                item["reveal"] = self._reveal(g, r)
+                t = self.library.index.tracks.get(r["t"]) if "t" in r else None
                 if t is not None:
                     item["track"] = self.track_json(request, t)
                 theirs = g["answers"].get((other, i))
@@ -1089,6 +1130,21 @@ class SpinUs:
         return json_response({**self._game_summary(g, uid), "clipMs": games.CLIP_MS, "maxMs": games.MAX_MS,
                               "items": rounds})
 
+    async def game_cover(self, request):
+        """Cover Reveal: the round's album cover (the album id never reaches the phone)."""
+        g = self._game_for(request)
+        try:
+            r = g["rounds"][int(request.match_info["round"])]
+        except (ValueError, IndexError):
+            raise web.HTTPNotFound()
+        if g.get("kind") != "cover":
+            raise web.HTTPNotFound()
+        loop = asyncio.get_running_loop()
+        path = await loop.run_in_executor(None, self._image_file, r["al"], "primary", 0, 600)
+        if path is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, no-store"})
+
     async def game_clip(self, request):
         g = self._game_for(request)
         try:
@@ -1096,7 +1152,7 @@ class SpinUs:
             r = g["rounds"][n]
         except (ValueError, IndexError):
             raise web.HTTPNotFound()
-        t = self.library.index.tracks.get(r["t"])
+        t = self.library.index.tracks.get(r.get("t", ""))
         if t is None or not t.path.is_file():
             raise web.HTTPNotFound()
         if not self.config.ffmpeg:
@@ -1147,9 +1203,11 @@ class SpinUs:
             await self._notify_game(other, "game-finished", me["user_name"], g["id"])
         theirs = g["answers"].get((other, n))
         w = games.round_winner(g, n)
-        t = self.library.index.tracks.get(g["rounds"][n]["t"])
+        r = g["rounds"][n]
+        t = self.library.index.tracks.get(r["t"]) if "t" in r else None
         return json_response({
-            **a, "answer": g["rounds"][n]["a"], "track": self.track_json(request, t) if t else None,
+            **a, "answer": r["a"], "track": self.track_json(request, t) if t else None,
+            "reveal": self._reveal(g, r),
             "theirs": theirs, "winner": None if w is None else "tie" if w == "" else "me" if w == uid else "them",
             "finished": bool(g.get("finished")),
         })

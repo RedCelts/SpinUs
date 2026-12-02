@@ -946,3 +946,82 @@ async def test_games_expire_after_48_hours(client):
     # The friend can't play it any more.
     await j(client, f"/api/games/{g2['id']}/answer", fh, 409, "POST", {"round": 0, "choice": 0, "ms": 1})
     assert (await j(client, "/api/recommendations/unread", fh))["games"] == 0
+
+
+def test_game_picks_songs_both_know_and_similar_choices(tmp_path):
+    import random as _r
+    import spinus_server.games as gm
+    from spinus_server.library import Index, Track, Album, make_id
+
+    idx = Index()
+
+    def add(n, artist, genre, year):
+        t = Track(id=make_id("track", str(n)), path=tmp_path / f"{n}.mp3", title=f"Song {n}", artists=[artist],
+                  artist_ids=[], album=f"Album {artist}", album_id=make_id("album", artist), album_artist=artist,
+                  album_artist_id=None, duration_ms=200_000, track=None, disc=None, genres=[genre], year=year,
+                  date=None, added="", direct=True, has_lyrics=False, image_tag=None)
+        idx.tracks[t.id] = t
+        alb = idx.albums.setdefault(t.album_id, Album(id=t.album_id, name=f"Album {artist}", artist=artist,
+                                                       artist_id=None, year=year, date=None, added="", folder=None,
+                                                       genres=[genre]))
+        alb.track_ids.append(t.id)
+        return t
+
+    salsa = [add(i, f"Salsa{i % 3}", "Salsa", 1990) for i in range(12)]
+    rock = [add(100 + i, f"Rock{i % 3}", "Rock", 2015) for i in range(12)]
+
+    class DB:
+        def __init__(self, plays, favs):
+            self.p, self.f = plays, favs
+
+        def plays(self, uid):
+            return self.p[uid]
+
+        def favorites(self, uid):
+            return self.f[uid]
+
+    both = salsa[:6]
+    db = DB({"a": {t.id: (3, None) for t in both + [salsa[6]]}, "b": {t.id: (1, None) for t in both}},
+            {"a": set(), "b": set()})
+    rounds = gm.pick_rounds(db, idx, "a", "b", rng=_r.Random(1))
+    assert len(rounds) == 10
+    picked = [idx.tracks[r["t"]] for r in rounds]
+    # The 6 songs both play come first; the rest are like them (Salsa), never Rock.
+    assert {t.id for t in picked[:6]} == {t.id for t in both}
+    assert all("Salsa" in t.genres for t in picked)
+    # Wrong answers sound like the right one (same genre).
+    for r in rounds:
+        assert all("Salsa" in idx.tracks[o].genres for o in r["o"])
+    covers = gm.pick_cover_rounds(db, idx, "a", "b", has_art=lambda al: True, rng=_r.Random(2))
+    assert len(covers) == 5
+    # The 3 Salsa albums they know come first; only then the others.
+    assert all(idx.albums[c["al"]].genres == ["Salsa"] for c in covers[:3])
+    assert all(len(c["ol"]) == 4 and c["k"] in ("album", "artist") for c in covers)
+
+
+async def test_cover_reveal_game(client):
+    h, me = await login(client)
+    await j(client, "/api/users", h, 201, "POST", {"name": "Friend", "password": "pw2", "temporary": False})
+    fh, fb = await login(client, "Friend", "pw2", "phone-2")
+    fid = fb["user"]["id"]
+    await befriend(client, h, fh, fid)
+    await j(client, "/api/games", h, 400, "POST", {"friendId": fid, "kind": "chess"})
+    albums = (await j(client, "/api/albums", h))["items"]
+    r = await client.post("/api/games", headers=h, json={"friendId": fid, "kind": "cover"})
+    # The test library has only 3 albums: not enough for 4 choices.
+    assert len(albums) == 3 and r.status == 409
+    import spinus_server.games as gm
+    with_art = [a for a in albums if a["imageTag"]]
+    rounds = [{"k": "album", "al": with_art[0]["id"], "a": 2,
+               "ol": [{"title": f"Album {i}", "artist": "X"} for i in range(4)]}]
+    gid = gm.create(client.server_obj.db, me["user"]["id"], fid, rounds, "cover")
+    g = await j(client, f"/api/games/{gid}", h)
+    assert g["kind"] == "cover" and g["rounds"] == 1
+    d = await j(client, f"/api/games/{g['id']}", h)
+    assert all(len(x["options"]) == 4 for x in d["items"])
+    img = await client.get(f"/api/games/{g['id']}/cover/0", headers=h)
+    assert img.status == 200 and img.content_type == "image/jpeg"
+    a = await j(client, f"/api/games/{g['id']}/answer", h, 200, "POST", {"round": 0, "choice": 0, "ms": 2000})
+    assert a["reveal"]["title"] and a["reveal"]["imageId"]
+    # Clips are only for Guess the Song.
+    assert (await client.get(f"/api/games/{g['id']}/clip/0", headers=h)).status == 404

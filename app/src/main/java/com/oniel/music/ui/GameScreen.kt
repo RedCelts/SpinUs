@@ -45,6 +45,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -104,7 +107,10 @@ fun GameScreen(
     var roundStart by remember { mutableIntStateOf(0) }
 
     val dir = remember { File(context.cacheDir, "game").apply { mkdirs() } }
-    fun clipFile(n: Int) = File(dir, "$gameId-$n.mp3")
+    // Cover Reveal rounds are a picture; Guess the Song rounds a 5-second clip.
+    val isCover = game?.summary?.kind == "cover"
+    var coverBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    fun clipFile(n: Int) = File(dir, "$gameId-$n" + if (game?.summary?.kind == "cover") ".jpg" else ".mp3")
 
     fun stopClip() {
         media?.let { try { it.stop() } catch (e: Exception) { }; it.release() }
@@ -115,7 +121,7 @@ fun GameScreen(
 
     suspend fun fetchClip(n: Int) {
         val f = clipFile(n)
-        if (!f.isFile) client.downloadGameClip(gameId, n, f)
+        if (!f.isFile) client.downloadGameClip(gameId, n, f, cover = game?.summary?.kind == "cover")
     }
 
     // Load (and reload after the last round, for the summary).
@@ -154,6 +160,17 @@ fun GameScreen(
         result = null
         elapsed = 0f
         phase = Phase.COUNTDOWN
+        if (game?.summary?.kind == "cover") {
+            val bmp = withContext(Dispatchers.IO) {
+                android.graphics.BitmapFactory.decodeFile(clipFile(round).path)
+            }
+            if (bmp == null) { error = "Couldn't load the picture"; phase = Phase.ERROR; return@LaunchedEffect }
+            coverBitmap = bmp
+            for (n in 3 downTo 1) { countdown = n; delay(700) }
+            startedAt = SystemClock.uptimeMillis()
+            phase = Phase.PLAYING
+            return@LaunchedEffect
+        }
         for (n in 3 downTo 1) { countdown = n; delay(700) }
         val mp = MediaPlayer()
         try {
@@ -220,7 +237,8 @@ fun GameScreen(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
             Column(Modifier.weight(1f)) {
-                Text("Guess the Song", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (isCover) "Cover Reveal" else "Guess the Song", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
                 if (g != null) {
                     Text(
                         "vs ${g.summary.opponentName}",
@@ -259,6 +277,7 @@ fun GameScreen(
                 opponent = g.summary.opponentName,
                 myWins = myWins,
                 client = client,
+                cover = if (isCover) coverBitmap else null,
                 onPick = { submit(it) },
                 isLast = round == g.rounds.size - 1,
                 onNext = {
@@ -288,6 +307,43 @@ private fun Message(text: String, onRetry: () -> Unit) {
     }
 }
 
+private const val REVEAL_SEC = 12f
+
+private fun revealArt(client: SpinUsClient, rv: com.oniel.music.data.GameReveal?, t: Track?, width: Int): String? =
+    try {
+        when {
+            rv?.imageId != null -> client.imageUrl(rv.imageId, rv.imageTag, width)
+            t != null -> client.trackArtUrl(t, width)
+            else -> null
+        }
+    } catch (e: Exception) { null }
+
+/**
+ * The cover drawn from a tiny copy stretched back up (smooth = blurry),
+ * getting sharper as [progress] goes 0 → 1. Stays very blurry early on.
+ */
+@Composable
+private fun BlurReveal(bitmap: android.graphics.Bitmap, progress: Float, size: androidx.compose.ui.unit.Dp) {
+    val steps = 30
+    val step = (progress.coerceIn(0f, 1f) * steps).toInt()
+    val img = remember(bitmap, step) {
+        if (step >= steps) bitmap.asImageBitmap() else {
+            val f = step / steps.toFloat()
+            val minW = 3.0
+            val w = (minW * Math.pow(bitmap.width / minW, (f * f).toDouble())).toInt().coerceIn(3, bitmap.width)
+            val h = (w.toLong() * bitmap.height / bitmap.width).toInt().coerceAtLeast(1)
+            android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true).asImageBitmap()
+        }
+    }
+    androidx.compose.foundation.Image(
+        bitmap = img,
+        contentDescription = null,
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+        modifier = Modifier.size(size).clip(RoundedCornerShape(12.dp))
+    )
+}
+
 private fun secs(ms: Int) = String.format("%.1fs", ms / 1000f)
 
 @Composable
@@ -303,6 +359,7 @@ private fun RoundView(
     opponent: String,
     myWins: Int,
     client: SpinUsClient,
+    cover: android.graphics.Bitmap?,
     onPick: (Int) -> Unit,
     isLast: Boolean,
     onNext: () -> Unit
@@ -324,18 +381,34 @@ private fun RoundView(
                 phase == Phase.COUNTDOWN -> Text("$countdown", fontSize = 96.sp, fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.primary)
                 result != null -> {
+                    val rv = result.reveal
                     val t = result.track
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CoverImage(
-                            url = t?.let { try { client.trackArtUrl(it, 400) } catch (e: Exception) { null } },
-                            modifier = Modifier.size(140.dp), cornerDp = 12.dp
-                        )
+                        if (cover != null) {
+                            BlurReveal(cover, 1f, 140.dp)
+                        } else {
+                            CoverImage(
+                                url = revealArt(client, rv, t, 400),
+                                modifier = Modifier.size(140.dp), cornerDp = 12.dp
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
-                        Text(t?.title ?: round.options.getOrNull(result.answer)?.title.orEmpty(),
+                        Text(rv?.title ?: t?.title ?: round.options.getOrNull(result.answer)?.title.orEmpty(),
                             fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(t?.artists?.joinToString(", ").orEmpty(), style = MaterialTheme.typography.bodySmall,
+                        Text(rv?.subtitle ?: t?.artists?.joinToString(", ").orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
+                }
+                cover != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Blurry at first, sharp by ~12 seconds.
+                    BlurReveal(cover, elapsed / REVEAL_SEC, 170.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        (if (round.question == "artist") "Which artist?" else "Which album?") +
+                            "  " + String.format("%.1f", elapsed),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
+                    )
                 }
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("🎵", fontSize = 72.sp)
@@ -348,7 +421,7 @@ private fun RoundView(
                 }
             }
         }
-        if (phase == Phase.PLAYING || phase == Phase.SENDING) {
+        if ((phase == Phase.PLAYING || phase == Phase.SENDING) && cover == null) {
             LinearProgressIndicator(
                 progress = (elapsed / maxSec).coerceIn(0f, 1f),
                 modifier = Modifier.fillMaxWidth().height(6.dp),
@@ -478,12 +551,13 @@ private fun Summary(g: GameDetail, client: SpinUsClient, onPlayTrack: (Track) ->
             ) {
                 val t = r.track
                 CoverImage(
-                    url = t?.let { try { client.trackArtUrl(it, 200) } catch (e: Exception) { null } },
+                    url = revealArt(client, r.reveal, t, 200),
                     modifier = Modifier.size(48.dp), cornerDp = 6.dp
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(t?.title ?: r.answer?.let { r.options.getOrNull(it)?.title }.orEmpty(),
+                    Text(r.reveal?.let { if (r.question == "artist") it.subtitle else it.title }
+                        ?: t?.title ?: r.answer?.let { r.options.getOrNull(it)?.title }.orEmpty(),
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "You: ${answerText(r.mine)} · ${s.opponentName}: ${answerText(r.theirs)}",

@@ -18,8 +18,13 @@ data class GameSummary(
     /** ISO time the game ends (48 hours after the challenge). */
     val expiresAt: String? = null,
     /** Ended by running out of time rather than both playing. */
-    val expired: Boolean = false
+    val expired: Boolean = false,
+    /** "song" (Guess the Song) or "cover" (Cover Reveal). */
+    val kind: String = "song"
 )
+
+/** What a round was, shown once you've answered: song or album, with its art. */
+data class GameReveal(val title: String, val subtitle: String, val imageId: String?, val imageTag: String?)
 
 /** Wins / losses / draws against one friend. */
 data class GameRecord(val friendId: String, val name: String, val wins: Int, val losses: Int, val draws: Int)
@@ -40,7 +45,10 @@ data class GameRound(
     val track: Track?,
     val theirs: GameAnswer?,
     /** "me", "them", "tie" or null (not decided yet / nobody right). */
-    val winner: String?
+    val winner: String?,
+    /** "song", or for Cover Reveal "album" / "artist" (what to name). */
+    val question: String = "song",
+    val reveal: GameReveal? = null
 )
 
 data class GameDetail(val summary: GameSummary, val clipMs: Int, val maxMs: Int, val rounds: List<GameRound>)
@@ -51,5 +59,6 @@ data class GameAnswerResult(
     val track: Track?,
     val theirs: GameAnswer?,
     val winner: String?,
-    val finished: Boolean
+    val finished: Boolean,
+    val reveal: GameReveal? = null
 )

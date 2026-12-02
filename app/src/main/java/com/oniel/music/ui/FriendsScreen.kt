@@ -82,17 +82,20 @@ fun FriendsScreen(
     var removeTarget by remember { mutableStateOf<com.oniel.music.data.Friend?>(null) }
     var reload by remember { mutableStateOf(0) }
     var gamesData by remember { mutableStateOf(FriendsCache.games) }
-    var pickOpponent by remember { mutableStateOf(false) }
+    // Which game the friend picker is for ("song" / "cover"), or null when closed.
+    var pickOpponent by remember { mutableStateOf<String?>(null) }
+    // Friend whose Play button was tapped: choose which game.
+    var pickGameFor by remember { mutableStateOf<com.oniel.music.data.Friend?>(null) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun challenge(friend: com.oniel.music.data.Friend) {
+    fun challenge(friend: com.oniel.music.data.Friend, kind: String) {
         if (starting) return
         starting = true
         scope.launch {
             try {
-                val g = client.newGame(friend.id)
+                val g = client.newGame(friend.id, kind)
                 onOpenGame(g.id)
             } catch (e: Exception) {
                 android.widget.Toast.makeText(context, "Couldn't start a game", android.widget.Toast.LENGTH_SHORT).show()
@@ -221,27 +224,19 @@ fun FriendsScreen(
             }
 
             if (tab == 1) {
-                // ---- Guess the Song
+                // ---- The two games
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "\uD83C\uDFAE Guess the Song",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        androidx.compose.material3.Button(
-                            onClick = { pickOpponent = true },
-                            enabled = friends.isNotEmpty() && !starting
-                        ) { Text("New game") }
-                    }
-                    Text(
-                        "10 songs you both know, 5 seconds each. Fastest right answer wins the round.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    GameCard(
+                        title = "\uD83C\uDFB5 Guess the Song",
+                        about = "10 songs you both know, 5 seconds each from the middle. Fastest right answer wins the round.",
+                        enabled = friends.isNotEmpty() && !starting,
+                        onNew = { pickOpponent = "song" }
+                    )
+                    GameCard(
+                        title = "\uD83D\uDDBC\uFE0F Cover Reveal",
+                        about = "5 album covers that start blurry and come into focus. Name the album or artist first to win the round.",
+                        enabled = friends.isNotEmpty() && !starting,
+                        onNew = { pickOpponent = "cover" }
                     )
                 }
                 val gameList = gamesData?.games.orEmpty()
@@ -365,7 +360,7 @@ fun FriendsScreen(
                     f.name,
                     subtitle = f.level?.let { stringResource(R.string.level_short, it, f.title.orEmpty()) }
                 ) {
-                    androidx.compose.material3.FilledTonalButton(onClick = { challenge(f) }, enabled = !starting) {
+                    androidx.compose.material3.FilledTonalButton(onClick = { pickGameFor = f }, enabled = !starting) {
                         Text("Play")
                     }
                     TextButton(onClick = { removeTarget = f }) { Text(stringResource(R.string.friend_remove)) }
@@ -397,17 +392,40 @@ fun FriendsScreen(
         }
     }
 
-    if (pickOpponent) {
+    pickGameFor?.let { f ->
         AlertDialog(
-            onDismissRequest = { pickOpponent = false },
-            title = { Text("Challenge a friend") },
+            onDismissRequest = { pickGameFor = null },
+            title = { Text("Play with ${f.name}") },
+            text = {
+                Column {
+                    listOf("song" to "\uD83C\uDFB5 Guess the Song", "cover" to "\uD83D\uDDBC\uFE0F Cover Reveal").forEach { (kind, label) ->
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pickGameFor = null; challenge(f, kind) }
+                                .padding(vertical = 12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickGameFor = null }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
+
+    pickOpponent?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { pickOpponent = null },
+            title = { Text(if (kind == "cover") "Cover Reveal: pick a friend" else "Guess the Song: pick a friend") },
             text = {
                 Column {
                     friends.forEach { f ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { pickOpponent = false; challenge(f) }
+                                .clickable { pickOpponent = null; challenge(f, kind) }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -419,7 +437,7 @@ fun FriendsScreen(
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { pickOpponent = false }) { Text(stringResource(R.string.cancel)) } }
+            dismissButton = { TextButton(onClick = { pickOpponent = null }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 
@@ -469,6 +487,18 @@ fun FriendsScreen(
     }
 }
 
+@Composable
+private fun GameCard(title: String, about: String, enabled: Boolean, onNew: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            androidx.compose.material3.Button(onClick = onNew, enabled = enabled) { Text("New game") }
+        }
+        Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /** " · ends in 5h" from the game's ISO expiry time. */
 private fun expiresIn(iso: String?): String {
     val at = try { java.time.Instant.parse(iso ?: return "").toEpochMilli() } catch (e: Exception) { return "" }
@@ -490,7 +520,10 @@ private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onD
         ListenerAvatar(userName = g.opponentName, sizeDp = 40.dp)
         Spacer(modifier = Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("vs ${g.opponentName}", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                (if (g.kind == "cover") "\uD83D\uDDBC\uFE0F " else "\uD83C\uDFB5 ") + "vs ${g.opponentName}",
+                style = MaterialTheme.typography.bodyLarge
+            )
             val line = when (g.status) {
                 "your-turn" -> (if (g.myAnswered == 0) {
                     if (g.iChallenged) "Ready to play" else "${g.opponentName} challenged you"
