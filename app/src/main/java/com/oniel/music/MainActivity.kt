@@ -69,6 +69,13 @@ class MainActivity : ComponentActivity() {
                 .respectCacheHeaders(false)
                 .build()
         )
+        // Debug builds: `--es demo song|cover|answered|panic|games` shows a design demo (CI screenshots).
+        val demo = if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            intent?.getStringExtra("demo") else null
+        if (demo != null) {
+            setContent { OnielMusicTheme { com.oniel.music.ui.DemoScreen(demo) } }
+            return
+        }
         try {
             setContent {
                 OnielMusicTheme {

@@ -1,6 +1,11 @@
 package com.oniel.music.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -245,16 +250,20 @@ fun FriendsScreen(
                 // ---- The two games
                 item {
                     GameCard(
-                        title = "\uD83C\uDFB5 Guess the Song",
-                        about = "10 songs you both know, 8 seconds each from the middle. Fastest right answer wins the round.",
+                        kind = "song",
+                        title = "Guess the Song",
+                        chip = "10 ROUNDS \u00B7 8S",
+                        about = "Songs you both know, from the middle. Fastest right answer wins the round.",
                         enabled = friends.isNotEmpty() && !starting && (gamesData?.left?.get("song") ?: 2) > 0,
                         left = gamesData?.left?.get("song"),
                         onNew = { pickOpponent = "song" },
                         onPractice = { practice("song") }
                     )
                     GameCard(
-                        title = "\uD83D\uDDBC\uFE0F Cover Reveal",
-                        about = "5 album covers that start blurry and come into focus. Name the album or artist first to win the round.",
+                        kind = "cover",
+                        title = "Cover Reveal",
+                        chip = "5 ROUNDS \u00B7 BLUR",
+                        about = "Covers start blurry and come into focus. Name the album or artist first.",
                         enabled = friends.isNotEmpty() && !starting && (gamesData?.left?.get("cover") ?: 2) > 0,
                         left = gamesData?.left?.get("cover"),
                         onNew = { pickOpponent = "cover" },
@@ -552,25 +561,176 @@ fun FriendsScreen(
 }
 
 @Composable
-private fun GameCard(title: String, about: String, enabled: Boolean, left: Int?, onNew: () -> Unit, onPractice: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f))
+internal fun GameCard(
+    kind: String,
+    title: String,
+    chip: String,
+    about: String,
+    enabled: Boolean,
+    left: Int?,
+    onNew: () -> Unit,
+    onPractice: () -> Unit
+) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp, bottom = 6.dp)
+            .shadow(14.dp, shape, ambientColor = androidx.compose.ui.graphics.Color(0x33000000))
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        GameBanner(kind, Modifier.fillMaxWidth().height(150.dp))
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 26.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                Text(
+                    chip,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Text(about, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            if (left != null) {
+                Text(
+                    if (left > 0) "$left new game${if (left == 1) "" else "s"} left today \u00B7 practice is unlimited"
+                    else "No new games left today \u00B7 practice is unlimited",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Gold pill.
+                val gold = listOf(androidx.compose.ui.graphics.Color(0xFFF3C14B), androidx.compose.ui.graphics.Color(0xFFD99A1E))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .shadow(if (enabled) 8.dp else 0.dp, CircleShape,
+                            spotColor = androidx.compose.ui.graphics.Color(0xFFD99A1E))
+                        .clip(CircleShape)
+                        .background(
+                            if (enabled) androidx.compose.ui.graphics.Brush.verticalGradient(gold)
+                            else androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)))
+                        )
+                        .clickable(enabled = enabled, onClick = onNew)
+                ) {
+                    Text("Play a friend", fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        color = if (enabled) androidx.compose.ui.graphics.Color(0xFF2A1A00)
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f), CircleShape)
+                        .clickable(onClick = onPractice)
+                ) {
+                    Text("\uD83E\uDD16  Practice", fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-            androidx.compose.material3.Button(onClick = onNew, enabled = enabled) { Text("Play a friend") }
-            androidx.compose.material3.OutlinedButton(onClick = onPractice) { Text("\uD83E\uDD16 Practice") }
+    }
+}
+
+/**
+ * The picture at the top of a game card, drawn in code: neon waveform,
+ * headphones and notes on violet→orange for Guess the Song; tilted album
+ * covers going from blurry to sharp on blue→pink for Cover Reveal.
+ */
+@Composable
+private fun GameBanner(kind: String, modifier: Modifier) {
+    val C = androidx.compose.ui.graphics.Color
+    val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "banner")
+    val phase by inf.animateFloat(0f, (2 * Math.PI).toFloat(),
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(4000,
+            easing = androidx.compose.animation.core.LinearEasing)), label = "wave")
+    val song = kind == "song"
+    val bg = if (song) listOf(C(0xFF2A1268), C(0xFF7B2FBF), C(0xFFF2892B)) else listOf(C(0xFF0D3A86), C(0xFF6A2FE0), C(0xFFFF5E8A))
+    Box(modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(bg))) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            // Glow behind the center.
+            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(C.White.copy(alpha = 0.25f), C.Transparent),
+                center = androidx.compose.ui.geometry.Offset(w * 0.4f, h * 0.5f), radius = h),
+                radius = h, center = androidx.compose.ui.geometry.Offset(w * 0.4f, h * 0.5f))
+            if (song) {
+                // Neon waveform across the banner.
+                val path = androidx.compose.ui.graphics.Path()
+                val steps = 90
+                for (i in 0..steps) {
+                    val x = w * i / steps
+                    val env = kotlin.math.sin(Math.PI * i / steps).toFloat()
+                    val y = h * 0.5f + h * 0.32f * env * kotlin.math.sin(i * 0.55f + phase) *
+                        kotlin.math.cos(i * 0.13f - phase * 0.5f)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                val neon = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(C(0xFF5CE1FF), C(0xFFFF6BD5), C(0xFFFFC24B)))
+                drawPath(path, neon, alpha = 0.35f, style = androidx.compose.ui.graphics.drawscope.Stroke(9.dp.toPx()))
+                drawPath(path, neon, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+                // Equalizer on the right.
+                for (i in 0 until 6) {
+                    val bh = h * (0.2f + 0.45f * ((kotlin.math.sin(phase * 2 + i * 1.1f) + 1f) / 2f))
+                    drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(C(0xFFFFE08A), C(0xFFFF7A3D))),
+                        topLeft = androidx.compose.ui.geometry.Offset(w * 0.78f + i * 9.dp.toPx(), h * 0.78f - bh),
+                        size = androidx.compose.ui.geometry.Size(6.dp.toPx(), bh),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                }
+            } else {
+                // Three album covers fanned out: blurry → clear.
+                val cs = h * 0.62f
+                val covers = listOf(
+                    Triple(w * 0.30f, -14f, 0.35f), Triple(w * 0.70f, 12f, 0.55f), Triple(w * 0.50f, 0f, 1f)
+                )
+                for ((cx, rot, clarity) in covers) {
+                    rotate(rot + kotlin.math.sin(phase) * 2f, androidx.compose.ui.geometry.Offset(cx, h / 2)) {
+                        val tl = androidx.compose.ui.geometry.Offset(cx - cs / 2, h / 2 - cs / 2)
+                        if (clarity < 1f) {
+                            // Soft halo = blur.
+                            drawRoundRect(C.White.copy(alpha = 0.10f),
+                                topLeft = androidx.compose.ui.geometry.Offset(tl.x - 10f, tl.y - 10f),
+                                size = androidx.compose.ui.geometry.Size(cs + 20f, cs + 20f),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(18.dp.toPx()))
+                        }
+                        drawRoundRect(androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(C(0xFFFFC24B).copy(alpha = clarity), C(0xFFFF4F8B).copy(alpha = clarity), C(0xFF5C6BFF).copy(alpha = clarity)),
+                            start = tl, end = androidx.compose.ui.geometry.Offset(tl.x + cs, tl.y + cs)),
+                            topLeft = tl, size = androidx.compose.ui.geometry.Size(cs, cs),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                        drawCircle(C.Black.copy(alpha = 0.25f * clarity), cs * 0.22f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h / 2))
+                        drawCircle(C.White.copy(alpha = 0.7f * clarity), cs * 0.05f,
+                            center = androidx.compose.ui.geometry.Offset(cx, h / 2))
+                    }
+                }
+            }
         }
-        if (left != null) {
-            Text(
-                if (left > 0) "$left new game${if (left == 1) "" else "s"} left today · practice is unlimited"
-                else "No new games left today (2 a day) · practice is unlimited",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary
-            )
+        // Emoji art on top.
+        if (song) {
+            Text("\uD83C\uDFA7", fontSize = 64.sp, modifier = Modifier.align(Alignment.Center))
+            Text("\u266B", fontSize = 26.sp, color = C(0xFFFFC24B), modifier = Modifier.align(Alignment.TopStart).padding(18.dp))
+            Text("\u266A", fontSize = 22.sp, color = C(0xFFB78CFF), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp, start = 120.dp))
+            Text("\u266A", fontSize = 24.sp, color = C(0xFFFFE08A), modifier = Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 70.dp))
+        } else {
+            Text("\uD83D\uDD0D", fontSize = 40.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp))
+            Text("\u2728", fontSize = 22.sp, modifier = Modifier.align(Alignment.TopStart).padding(16.dp))
         }
-        Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -584,7 +744,7 @@ private fun expiresIn(iso: String?): String {
 }
 
 @Composable
-private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onDecline: (() -> Unit)? = null) {
+internal fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onDecline: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()

@@ -243,7 +243,7 @@ fun GameScreen(
     // Time running out: the screen shakes and the edges pulse red.
     val panic = if (phase == Phase.PLAYING && g != null) panicLevel(elapsed, g.maxMs / 1000f) else 0f
     val shakeDp = panicShake(panic)
-    GameBackground(accent) {
+    GameTheme { GameBackground(accent) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -254,8 +254,10 @@ fun GameScreen(
                 IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
                 Text(
                     if (isCover) "\uD83D\uDDBC\uFE0F Cover Reveal" else "\uD83C\uDFB5 Guess the Song",
-                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Black,
+                    color = Color(0xFFFFF1D6),
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )
                 if (g != null && phase != Phase.SUMMARY) {
@@ -312,7 +314,7 @@ fun GameScreen(
             }
         }
         PanicEdges(panic)
-    }
+    } }
 }
 
 @Composable
@@ -344,7 +346,7 @@ private fun revealArt(client: SpinUsClient, rv: com.oniel.music.data.GameReveal?
  * getting sharper as [progress] goes 0 → 1. Stays very blurry early on.
  */
 @Composable
-private fun BlurReveal(bitmap: android.graphics.Bitmap, progress: Float, size: androidx.compose.ui.unit.Dp) {
+internal fun BlurReveal(bitmap: android.graphics.Bitmap, progress: Float, size: androidx.compose.ui.unit.Dp) {
     val steps = 30
     val step = (progress.coerceIn(0f, 1f) * steps).toInt()
     val img = remember(bitmap, step) {
@@ -469,24 +471,31 @@ private fun RoundView(
             Spacer(Modifier.height(10.dp))
             // The choices only appear once the clip (or picture) has started.
             if (phase != Phase.COUNTDOWN) {
-                round.options.forEachIndexed { i, opt ->
-                    val answer = result?.answer
-                    val state = when {
-                        answer == null -> 0
-                        i == answer -> 1
-                        i == picked -> 2
-                        else -> 3
-                    }
-                    androidx.compose.runtime.key(round.index, i) {
-                        OptionCard(
-                            index = i,
-                            title = opt.title,
-                            subtitle = opt.artist,
-                            enabled = phase == Phase.PLAYING,
-                            state = state,
-                            appearDelayMs = i * 70,
-                            onClick = { onPick(i) }
-                        )
+                // 2 × 2 grid of answers.
+                for (row in 0 until (round.options.size + 1) / 2) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        for (i in row * 2 until minOf(row * 2 + 2, round.options.size)) {
+                            val opt = round.options[i]
+                            val answer = result?.answer
+                            val state = when {
+                                answer == null -> 0
+                                i == answer -> 1
+                                i == picked -> 2
+                                else -> 3
+                            }
+                            androidx.compose.runtime.key(round.index, i) {
+                                OptionCard(
+                                    index = i,
+                                    title = opt.title,
+                                    subtitle = opt.artist,
+                                    enabled = phase == Phase.PLAYING,
+                                    state = state,
+                                    appearDelayMs = i * 70,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onPick(i) }
+                                )
+                            }
+                        }
                     }
                 }
             }
