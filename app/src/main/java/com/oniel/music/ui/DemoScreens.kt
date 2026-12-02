@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,6 @@ private val demoOptions = listOf(
 private fun DemoRound(which: String) {
     val cover = which == "cover"
     var elapsed by remember { mutableFloatStateOf(when (which) { "panic" -> 12.6f; "cover" -> 5.5f; else -> 2.4f }) }
-    LaunchedEffect(Unit) { } // static scene
     val answered = which == "answered"
     val panic = if (which == "panic") panicLevel(elapsed, 15f) else 0f
     val shake = panicShake(panic)
@@ -154,7 +154,7 @@ private fun DemoRound(which: String) {
 }
 
 private fun Modifier.androidx_graphics(shakeDp: Float): Modifier =
-    this.then(androidx.compose.ui.graphics.graphicsLayer { translationX = shakeDp * density })
+    this.graphicsLayer { translationX = shakeDp * density }
 
 @Composable
 private fun DemoGamesTab() {
