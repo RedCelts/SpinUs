@@ -484,7 +484,15 @@ private fun RoundView(
                     }
                 }
             }
+            // After answering, move on by itself once the answer has been seen.
             if (result != null) {
+                var left by remember(round.index) { mutableIntStateOf(3) }
+                var moved by remember(round.index) { mutableStateOf(false) }
+                val go = { if (!moved) { moved = true; onNext() } }
+                LaunchedEffect(round.index) {
+                    while (left > 0) { delay(1000); left-- }
+                    go()
+                }
                 Spacer(Modifier.height(12.dp))
                 val me = result.mine
                 Text(
@@ -500,11 +508,11 @@ private fun RoundView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(16.dp))
                 Button(
-                    onClick = onNext,
+                    onClick = go,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(26.dp)
                 ) {
-                    Text(if (isLast) "See results" else "Next round \u2192", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text((if (isLast) "See results" else "Next round") + " in $left\u2026", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
         }

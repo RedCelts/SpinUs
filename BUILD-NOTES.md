@@ -908,3 +908,6 @@ families by time of day. Tracks now carry `genres` + `year`
 - The bot is right about 2 times in 3, answering in 2–9 s (songs) or 3.5–11 s (covers); its answer shows after yours, same scoring.
 - Practice gives no XP, doesn't count in records or the badge, and can be discarded any time.
 - Guess the Song clips are now 8 seconds (was 5); still 15 s to answer from the clip starting.
+
+## v2.7.3 — Games move on by themselves
+- After picking an answer, the result shows for 3 seconds and the next round (or the results) starts on its own; the button counts down and can be tapped to go sooner.
