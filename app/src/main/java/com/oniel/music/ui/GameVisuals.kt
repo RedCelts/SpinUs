@@ -161,7 +161,7 @@ fun SpinningRecord(playing: Boolean, elapsed: Float, clipSec: Float, maxSec: Flo
     val ringColor = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val late = (elapsed - clipSec).coerceAtLeast(0f) / (maxSec - clipSec).coerceAtLeast(0.1f)
-    val timerColor = if (elapsed < clipSec) ringColor else lerpColor(GameColors.gold, GameColors.wrong, late)
+    val timerColor = if (elapsed < clipSec) ringColor else gameLerp(GameColors.gold, GameColors.wrong, late)
     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(230.dp)) {
         Canvas(Modifier.fillMaxSize()) {
             val c = center
@@ -223,7 +223,7 @@ fun EqualizerBars(active: Boolean, color: Color, bars: Int = 9) {
 @Composable
 fun TimerBar(elapsed: Float, maxSec: Float) {
     val f = (elapsed / maxSec).coerceIn(0f, 1f)
-    val color = lerpColor(GameColors.right, GameColors.wrong, f)
+    val color = gameLerp(GameColors.right, GameColors.wrong, f)
     Box(
         Modifier
             .fillMaxWidth()
@@ -406,7 +406,7 @@ fun ScoreBoard(opponent: String, mine: Int, theirs: Int, big: Boolean = false) {
     }
 }
 
-fun lerpColor(a: Color, b: Color, t: Float): Color {
+private fun gameLerp(a: Color, b: Color, t: Float): Color {
     val f = t.coerceIn(0f, 1f)
     return Color(
         red = a.red + (b.red - a.red) * f,
