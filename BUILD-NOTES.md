@@ -884,3 +884,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - Friends tab now has two tabs: Friends and Games (shows how many are your turn).
 - In a round, the 4 choices only appear once the clip starts playing ("Get ready…" during 3-2-1).
 - Games end 48 hours after the challenge: rounds not played count as wrong and the game is scored; a challenge nobody started is removed. The list shows "ends in Xh"; expired games say so in the review.
+
+## v2.6.6 — Friends tab keeps loading
+- Friends, requests, recommendations and games load separately, so one failing no longer leaves the whole tab empty.
+- If the server isn't reachable yet (e.g. right after reopening the app, before Tailscale connects), it keeps retrying and shows "Can't reach the server right now. Retrying…" with a Retry button.
+- The last lists seen show immediately when returning to the tab.

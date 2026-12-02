@@ -72,14 +72,16 @@ fun FriendsScreen(
     var emojiTarget by remember { mutableStateOf<FriendSession?>(null) }
     var statsTarget by remember { mutableStateOf<FriendSession?>(null) }
     var sentNote by remember { mutableStateOf<String?>(null) }
-    var recs by remember { mutableStateOf<List<com.oniel.music.data.Recommendation>>(emptyList()) }
-    var requests by remember { mutableStateOf(com.oniel.music.data.FriendRequests(emptyList(), emptyList())) }
-    var friends by remember { mutableStateOf<List<com.oniel.music.data.Friend>>(emptyList()) }
+    // Start from the last lists seen (kept while the app runs), then refresh.
+    var recs by remember { mutableStateOf(FriendsCache.recs) }
+    var requests by remember { mutableStateOf(FriendsCache.requests) }
+    var friends by remember { mutableStateOf(FriendsCache.friends) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var showAdd by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var removeTarget by remember { mutableStateOf<com.oniel.music.data.Friend?>(null) }
     var reload by remember { mutableStateOf(0) }
-    var gamesData by remember { mutableStateOf<com.oniel.music.data.GamesOverview?>(null) }
+    var gamesData by remember { mutableStateOf(FriendsCache.games) }
     var pickOpponent by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var starting by remember { mutableStateOf(false) }
@@ -101,16 +103,25 @@ fun FriendsScreen(
 
     // Friends, requests and recommendations; reloaded when something arrives.
     LaunchedEffect(reload, Inbox.version) {
-        try {
-            requests = client.getFriendRequests()
-            friends = client.getFriends()
-            recs = client.getRecommendations()
-            // Opening Friends counts as seeing the recommendations.
-            if (recs.any { !it.read }) client.markRecommendationsRead()
-            gamesData = try { client.getGames() } catch (e: Exception) { gamesData }
-            Inbox.unread = client.unreadRecommendations()
-        } catch (e: Exception) {
-            // Keep what's shown.
+        // Each list loads on its own (one failing doesn't blank the others), and
+        // a failed load keeps retrying: right after the app starts the server
+        // (or Tailscale) may not be reachable yet.
+        var wait = 2_000L
+        while (true) {
+            var failed: String? = null
+            try { requests = client.getFriendRequests(); FriendsCache.requests = requests } catch (e: Exception) { failed = e.message }
+            try { friends = client.getFriends(); FriendsCache.friends = friends } catch (e: Exception) { failed = e.message }
+            try {
+                recs = client.getRecommendations(); FriendsCache.recs = recs
+                // Opening Friends counts as seeing the recommendations.
+                if (recs.any { !it.read }) client.markRecommendationsRead()
+            } catch (e: Exception) { failed = e.message }
+            try { gamesData = client.getGames(); FriendsCache.games = gamesData } catch (e: Exception) { failed = e.message }
+            try { Inbox.unread = client.unreadRecommendations() } catch (e: Exception) { }
+            loadError = failed?.let { it.ifBlank { "connection problem" } }
+            if (failed == null) break
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(15_000L)
         }
     }
     LaunchedEffect(Unit) {
@@ -176,6 +187,21 @@ fun FriendsScreen(
                         text = { Text(stringResource(R.string.friends_title)) })
                     androidx.compose.material3.Tab(selected = tab == 1, onClick = { tab = 1 },
                         text = { Text(if (myTurn > 0) "Games ($myTurn)" else "Games") })
+                }
+            }
+
+            if (loadError != null) item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Can't reach the server right now. Retrying…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { reload++ }) { Text("Retry") }
                 }
             }
 
@@ -612,3 +638,12 @@ fun EmojiPickerDialog(
     )
 }
 
+
+
+/** Last friends / games lists seen while the app runs, shown at once on the next visit. */
+private object FriendsCache {
+    var recs: List<com.oniel.music.data.Recommendation> = emptyList()
+    var requests = com.oniel.music.data.FriendRequests(emptyList(), emptyList())
+    var friends: List<com.oniel.music.data.Friend> = emptyList()
+    var games: com.oniel.music.data.GamesOverview? = null
+}
