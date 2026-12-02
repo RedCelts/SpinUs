@@ -832,8 +832,8 @@ class SpinUsClient(
 
     /** Download one round's 5-second clip (or Cover Reveal picture) to [dest] (through Tailscale if that's how the server is reached). */
     suspend fun downloadGameClip(gameId: String, round: Int, dest: java.io.File, cover: Boolean = false) = withContext(Dispatchers.IO) {
-        val what = if (cover) "cover" else "clip"
-        http.newCall(authedRequest("/api/games/$gameId/$what/$round").get().build()).execute().use { res ->
+        val path = if (cover) "/api/games/$gameId/cover/$round" else "/api/games/$gameId/clip/$round"
+        http.newCall(authedRequest(path).get().build()).execute().use { res ->
             if (!res.isSuccessful) throw IOException("clip failed: HTTP ${res.code}")
             val tmp = java.io.File(dest.path + ".part")
             res.body!!.byteStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
