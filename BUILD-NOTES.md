@@ -894,3 +894,11 @@ families by time of day. Tracks now carry `genres` + `year`
 - Guess the Song now picks songs you both play or like first; if there aren't 10, songs like what you both know (by artists one knows and the other plays, by artists you both play, then in genres you both play). Wrong choices are similar songs: same genre, same artist, same era, songs you know.
 - New game, Cover Reveal: 5 album covers you both know (else like what you know). Each starts very blurry and comes into focus over ~12 s; name the album or the artist (4 similar choices). Same rules and XP as Guess the Song (fastest right answer wins the round, +10 XP; game +50 XP), 48-hour limit, W/L record.
 - Games tab: a card for each game with New game; Play next to a friend asks which game.
+
+## v2.7.1 — Game graphics
+- Games play over a slowly drifting color glow; score board (you vs friend with avatars) and a dot per round (green right, red wrong) at the top.
+- 3-2-1 pops in big with a burst ring.
+- Guess the Song: a vinyl record spins while the clip plays, with sound rings pulsing out and bouncing equalizer bars; a timer ring around it fills over the 15 s (warming to red after the clip).
+- Cover Reveal: cover in a shadowed frame with a green-to-red timer bar.
+- Choices are colored A/B/C/D cards that slide in one after another and squish when pressed; right answer turns green ✓, a wrong pick red ✕ with a shake, the rest fade.
+- Right answer: confetti; round won: floating "+10 XP". Results: bouncing trophy, big score board, XP earned, confetti on a win, round-by-round cards.

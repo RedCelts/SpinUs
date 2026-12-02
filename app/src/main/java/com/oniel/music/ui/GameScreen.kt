@@ -45,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -101,6 +103,9 @@ fun GameScreen(
     var result by remember { mutableStateOf<com.oniel.music.data.GameAnswerResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var myWins by remember { mutableIntStateOf(0) }
+    var theirWins by remember { mutableIntStateOf(0) }
+    // Round → was I right, for the dots along the top.
+    val results = remember { androidx.compose.runtime.mutableStateMapOf<Int, Boolean>() }
     var media by remember { mutableStateOf<MediaPlayer?>(null) }
     var startedAt by remember { mutableStateOf(0L) }
     // Bumped to start a round (keys the round effect; the phase changes inside it).
@@ -129,6 +134,8 @@ fun GameScreen(
         val g = client.getGame(gameId)
         game = g
         myWins = g.rounds.count { it.winner == "me" }
+        theirWins = g.rounds.count { it.winner == "them" }
+        g.rounds.forEach { r -> r.mine?.let { results[r.index] = it.correct } }
         val next = firstUnanswered(g)
         if (next < 0) {
             phase = Phase.SUMMARY
@@ -197,6 +204,8 @@ fun GameScreen(
                 val r = client.answerGame(gameId, n, choice, ms)
                 result = r
                 if (r.winner == "me") myWins++
+                if (r.winner == "them") theirWins++
+                results[n] = r.mine.correct
                 phase = Phase.RESULT
                 clipFile(n).delete()
             } catch (e: Exception) {
@@ -229,67 +238,72 @@ fun GameScreen(
     }
 
     val g = game
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
-            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
-            Column(Modifier.weight(1f)) {
-                Text(if (isCover) "Cover Reveal" else "Guess the Song", style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold)
-                if (g != null) {
+    val accent = if (isCover) GameColors.letters[1] else GameColors.letters[0]
+    GameBackground(accent) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+                IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back") }
+                Text(
+                    if (isCover) "\uD83D\uDDBC\uFE0F Cover Reveal" else "\uD83C\uDFB5 Guess the Song",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.weight(1f)
+                )
+                if (g != null && phase != Phase.SUMMARY) {
                     Text(
-                        "vs ${g.summary.opponentName}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.tertiary
+                        "${(round + 1).coerceAtMost(g.rounds.size)}/${g.rounds.size}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(end = 16.dp)
                     )
                 }
             }
-            if (g != null && phase != Phase.SUMMARY) {
-                Text(
-                    "${(round + 1).coerceAtMost(g.rounds.size)}/${g.rounds.size}",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(end = 16.dp)
+            if (g != null && phase != Phase.SUMMARY && phase != Phase.ERROR) {
+                ScoreBoard(g.summary.opponentName, myWins, theirWins)
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    RoundDots(g.rounds.size, round, results)
+                }
+            }
+
+            when {
+                phase == Phase.ERROR -> Message(error ?: "Something went wrong", onRetry = {
+                    error = null; phase = Phase.LOADING
+                    scope.launch { try { load() } catch (e: Exception) { error = e.message; phase = Phase.ERROR } }
+                })
+                g == null || phase == Phase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                phase == Phase.SUMMARY -> Summary(g, client, onPlayTrack, onBack)
+                else -> RoundView(
+                    round = g.rounds[round],
+                    phase = phase,
+                    countdown = countdown,
+                    elapsed = elapsed,
+                    clipSec = g.clipMs / 1000f,
+                    maxSec = g.maxMs / 1000f,
+                    picked = picked,
+                    result = result,
+                    opponent = g.summary.opponentName,
+                    client = client,
+                    cover = if (isCover) coverBitmap else null,
+                    onPick = { submit(it) },
+                    isLast = round == g.rounds.size - 1,
+                    onNext = {
+                        if (round + 1 < g.rounds.size) {
+                            round += 1
+                            phase = Phase.LOADING
+                            roundStart++
+                        } else {
+                            scope.launch { try { load() } catch (e: Exception) { error = e.message; phase = Phase.ERROR } }
+                        }
+                    }
                 )
             }
-        }
-
-        when {
-            phase == Phase.ERROR -> Message(error ?: "Something went wrong", onRetry = {
-                error = null; phase = Phase.LOADING
-                scope.launch { try { load() } catch (e: Exception) { error = e.message; phase = Phase.ERROR } }
-            })
-            g == null || phase == Phase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            phase == Phase.SUMMARY -> Summary(g, client, onPlayTrack, onBack)
-            else -> RoundView(
-                round = g.rounds[round],
-                phase = phase,
-                countdown = countdown,
-                elapsed = elapsed,
-                clipSec = g.clipMs / 1000f,
-                maxSec = g.maxMs / 1000f,
-                picked = picked,
-                result = result,
-                opponent = g.summary.opponentName,
-                myWins = myWins,
-                client = client,
-                cover = if (isCover) coverBitmap else null,
-                onPick = { submit(it) },
-                isLast = round == g.rounds.size - 1,
-                onNext = {
-                    if (round + 1 < g.rounds.size) {
-                        round += 1
-                        phase = Phase.LOADING
-                        roundStart++
-                    } else {
-                        scope.launch { try { load() } catch (e: Exception) { error = e.message; phase = Phase.ERROR } }
-                    }
-                }
-            )
         }
     }
 }
@@ -357,138 +371,142 @@ private fun RoundView(
     picked: Int,
     result: com.oniel.music.data.GameAnswerResult?,
     opponent: String,
-    myWins: Int,
     client: SpinUsClient,
     cover: android.graphics.Bitmap?,
     onPick: (Int) -> Unit,
     isLast: Boolean,
     onNext: () -> Unit
 ) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = bottomChromePadding() + 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("Rounds won: $myWins", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
-        // Big center: countdown, the playing clip, or the song.
-        Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-            when {
-                phase == Phase.COUNTDOWN -> Text("$countdown", fontSize = 96.sp, fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.primary)
-                result != null -> {
-                    val rv = result.reveal
-                    val t = result.track
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (cover != null) {
-                            BlurReveal(cover, 1f, 140.dp)
-                        } else {
-                            CoverImage(
-                                url = revealArt(client, rv, t, 400),
-                                modifier = Modifier.size(140.dp), cornerDp = 12.dp
-                            )
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = bottomChromePadding() + 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(10.dp))
+            // Big center: countdown, the spinning record / blurry cover, or the answer.
+            Box(Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) {
+                when {
+                    phase == Phase.COUNTDOWN -> CountdownNumber(countdown)
+                    result != null -> {
+                        val rv = result.reveal
+                        val t = result.track
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier
+                                        .shadow(18.dp, RoundedCornerShape(16.dp))
+                                        .border(4.dp, if (result.mine.correct) GameColors.right else GameColors.wrong,
+                                            RoundedCornerShape(16.dp))
+                                        .padding(4.dp)
+                                ) {
+                                    if (cover != null) {
+                                        BlurReveal(cover, 1f, 160.dp)
+                                    } else {
+                                        CoverImage(
+                                            url = revealArt(client, rv, t, 400),
+                                            modifier = Modifier.size(160.dp), cornerDp = 12.dp
+                                        )
+                                    }
+                                }
+                                if (result.winner == "me") XpPop("+10 XP", round.index)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(rv?.title ?: t?.title ?: round.options.getOrNull(result.answer)?.title.orEmpty(),
+                                fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(rv?.subtitle ?: t?.artists?.joinToString(", ").orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(rv?.title ?: t?.title ?: round.options.getOrNull(result.answer)?.title.orEmpty(),
-                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(rv?.subtitle ?: t?.artists?.joinToString(", ").orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    cover != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        // Blurry at first, sharp by ~12 seconds.
+                        Box(Modifier.shadow(16.dp, RoundedCornerShape(16.dp))) {
+                            BlurReveal(cover, elapsed / REVEAL_SEC, 200.dp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Box(Modifier.width(200.dp)) { TimerBar(elapsed, maxSec) }
+                    }
+                    else -> SpinningRecord(
+                        playing = phase == Phase.PLAYING,
+                        elapsed = elapsed,
+                        clipSec = clipSec,
+                        maxSec = maxSec,
+                        label = GameColors.letters[round.index % 4]
+                    )
+                }
+            }
+            // What to do now.
+            when {
+                phase == Phase.COUNTDOWN -> Text("Get ready…", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                result == null && cover != null -> Text(
+                    if (round.question == "artist") "Which artist?" else "Which album?",
+                    fontWeight = FontWeight.Black, fontSize = 22.sp
+                )
+                result == null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EqualizerBars(active = phase == Phase.PLAYING && elapsed < clipSec,
+                        color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (elapsed < clipSec) "Listen…" else "Name that song!",
+                        fontWeight = FontWeight.Black, fontSize = 22.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // The choices only appear once the clip (or picture) has started.
+            if (phase != Phase.COUNTDOWN) {
+                round.options.forEachIndexed { i, opt ->
+                    val answer = result?.answer
+                    val state = when {
+                        answer == null -> 0
+                        i == answer -> 1
+                        i == picked -> 2
+                        else -> 3
+                    }
+                    androidx.compose.runtime.key(round.index, i) {
+                        OptionCard(
+                            index = i,
+                            title = opt.title,
+                            subtitle = opt.artist,
+                            enabled = phase == Phase.PLAYING,
+                            state = state,
+                            appearDelayMs = i * 70,
+                            onClick = { onPick(i) }
+                        )
                     }
                 }
-                cover != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    // Blurry at first, sharp by ~12 seconds.
-                    BlurReveal(cover, elapsed / REVEAL_SEC, 170.dp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        (if (round.question == "artist") "Which artist?" else "Which album?") +
-                            "  " + String.format("%.1f", elapsed),
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
-                    )
-                }
-                else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("🎵", fontSize = 72.sp)
-                    Text(
-                        if (elapsed < clipSec) "Listen…" else "Pick one!",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(String.format("%.1f", elapsed), style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold)
-                }
             }
-        }
-        if ((phase == Phase.PLAYING || phase == Phase.SENDING) && cover == null) {
-            LinearProgressIndicator(
-                progress = (elapsed / maxSec).coerceIn(0f, 1f),
-                modifier = Modifier.fillMaxWidth().height(6.dp),
-                color = if (elapsed < clipSec) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        // The choices only appear once the clip is playing.
-        if (phase == Phase.COUNTDOWN) {
-            Text(
-                "Get ready…",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 24.dp)
-            )
-        }
-        if (phase != Phase.COUNTDOWN) round.options.forEachIndexed { i, opt ->
-            val answer = result?.answer
-            val border = when {
-                answer == null -> MaterialTheme.colorScheme.outline
-                i == answer -> Right
-                i == picked -> Wrong
-                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-            }
-            val fill = when {
-                answer != null && i == answer -> Right.copy(alpha = 0.25f)
-                answer != null && i == picked -> Wrong.copy(alpha = 0.25f)
-                else -> Color.Transparent
-            }
-            OutlinedButton(
-                onClick = { onPick(i) },
-                enabled = phase == Phase.PLAYING,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 5.dp)
-                    .border(2.dp, border, RoundedCornerShape(14.dp))
-                    .background(fill, RoundedCornerShape(14.dp)),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(opt.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface)
-                    Text(opt.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (result != null) {
+                Spacer(Modifier.height(12.dp))
+                val me = result.mine
+                Text(
+                    when {
+                        me.choice < 0 -> "\u23F0 Out of time"
+                        me.correct -> "\uD83C\uDF89 Right! ${secs(me.ms)}"
+                        else -> "\uD83D\uDE2C Not this time"
+                    },
+                    fontWeight = FontWeight.Black, fontSize = 24.sp,
+                    color = if (me.correct) GameColors.right else GameColors.wrong
+                )
+                Text(theirLine(opponent, result.theirs, result.winner), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = onNext,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(26.dp)
+                ) {
+                    Text(if (isLast) "See results" else "Next round \u2192", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
         }
-        if (result != null) {
-            Spacer(Modifier.height(12.dp))
-            val me = result.mine
-            Text(
-                when {
-                    me.choice < 0 -> "Out of time"
-                    me.correct -> "Right! ${secs(me.ms)}"
-                    else -> "Not this time"
-                },
-                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                color = if (me.correct) Right else Wrong
-            )
-            Text(theirLine(opponent, result.theirs, result.winner), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onNext, modifier = Modifier.fillMaxWidth()) {
-                Text(if (isLast) "See results" else "Next song")
-            }
-        }
+        if (result?.mine?.correct == true) Confetti(key = "r${round.index}")
     }
 }
 
@@ -511,74 +529,102 @@ private fun theirLine(opponent: String, theirs: GameAnswer?, winner: String?): S
 @Composable
 private fun Summary(g: GameDetail, client: SpinUsClient, onPlayTrack: (Track) -> Unit, onBack: () -> Unit) {
     val s = g.summary
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomChromePadding() + 16.dp)
-    ) {
-        item {
-            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                val (headline, color) = when (s.result) {
-                    "win" -> "You won! 🏆" to Right
-                    "loss" -> "${s.opponentName} won" to Wrong
-                    "draw" -> "It's a draw" to MaterialTheme.colorScheme.primary
-                    else -> "Waiting for ${s.opponentName}" to MaterialTheme.colorScheme.primary
-                }
-                if (s.expired) {
-                    Text("Game expired after 48 hours: rounds not played count as wrong",
-                        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(headline, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = color)
-                Spacer(Modifier.height(4.dp))
-                Text("You ${s.myScore} – ${s.theirScore} ${s.opponentName}", style = MaterialTheme.typography.titleMedium)
-                if (s.result == null) {
-                    Text(
-                        "${s.opponentName} has played ${s.theirAnswered} of ${s.rounds}. You'll get a note when they finish. Games end 48 hours after the challenge.",
-                        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (s.result == "win") {
-                    Text("+50 XP for the win, +10 XP per round won", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomChromePadding() + 16.dp)
+        ) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    BounceIn(when (s.result) { "win" -> "\uD83C\uDFC6"; "loss" -> "\uD83E\uDD48"; "draw" -> "\uD83E\uDD1D"; else -> "\u23F3" })
+                    val (headline, color) = when (s.result) {
+                        "win" -> "You won!" to GameColors.right
+                        "loss" -> "${s.opponentName} won" to GameColors.wrong
+                        "draw" -> "It's a draw" to MaterialTheme.colorScheme.primary
+                        else -> "Waiting for ${s.opponentName}" to MaterialTheme.colorScheme.primary
+                    }
+                    Text(headline, fontSize = 28.sp, fontWeight = FontWeight.Black, color = color)
+                    Spacer(Modifier.height(12.dp))
+                    ScoreBoard(s.opponentName, s.myScore, s.theirScore, big = true)
+                    Spacer(Modifier.height(10.dp))
+                    if (s.expired) {
+                        Text("Game expired after 48 hours: rounds not played count as wrong",
+                            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (s.result == null) {
+                        Text(
+                            "${s.opponentName} has played ${s.theirAnswered} of ${s.rounds}. You'll get a note when they finish. Games end 48 hours after the challenge.",
+                            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val xp = g.rounds.count { it.winner == "me" } * 10 + if (s.result == "win") 50 else 0
+                    if (xp > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(GameColors.gold.copy(alpha = 0.2f))
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("+$xp XP", color = GameColors.gold, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
-        }
-        items(g.rounds) { r ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            items(g.rounds) { r ->
                 val t = r.track
-                CoverImage(
-                    url = revealArt(client, r.reveal, t, 200),
-                    modifier = Modifier.size(48.dp), cornerDp = 6.dp
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(r.reveal?.let { if (r.question == "artist") it.subtitle else it.title }
-                        ?: t?.title ?: r.answer?.let { r.options.getOrNull(it)?.title }.orEmpty(),
-                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "You: ${answerText(r.mine)} · ${s.opponentName}: ${answerText(r.theirs)}",
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .shadow(2.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(GameColors.letters[r.index % 4]),
+                        contentAlignment = Alignment.Center
+                    ) { Text("${r.index + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    CoverImage(
+                        url = revealArt(client, r.reveal, t, 200),
+                        modifier = Modifier.size(48.dp), cornerDp = 8.dp
                     )
-                }
-                Text(
-                    when (r.winner) { "me" -> "✅"; "them" -> "❌"; "tie" -> "🤝"; else -> "" },
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                )
-                if (t != null) {
-                    androidx.compose.material3.TextButton(onClick = { onPlayTrack(t) }) { Text("Play") }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(r.reveal?.let { if (r.question == "artist") it.subtitle else it.title }
+                            ?: t?.title ?: r.answer?.let { r.options.getOrNull(it)?.title }.orEmpty(),
+                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "You ${answerText(r.mine)} · ${s.opponentName} ${answerText(r.theirs)}",
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        when (r.winner) { "me" -> "\u2705"; "them" -> "\u274C"; "tie" -> "\uD83E\uDD1D"; else -> "" },
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    if (t != null) {
+                        androidx.compose.material3.TextButton(onClick = { onPlayTrack(t) }) { Text("Play") }
+                    }
                 }
             }
+            item {
+                Spacer(Modifier.height(14.dp))
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(26.dp)) { Text("Done", fontWeight = FontWeight.Bold) }
+            }
         }
-        item {
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = onBack, modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors()) { Text("Done") }
-        }
+        if (s.result == "win") Confetti(key = "win-${s.id}", pieces = 120)
     }
 }
 
