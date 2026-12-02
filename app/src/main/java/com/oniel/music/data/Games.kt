@@ -31,7 +31,13 @@ data class GameReveal(val title: String, val subtitle: String, val imageId: Stri
 /** Wins / losses / draws against one friend. */
 data class GameRecord(val friendId: String, val name: String, val wins: Int, val losses: Int, val draws: Int)
 
-data class GamesOverview(val games: List<GameSummary>, val records: List<GameRecord>, val myTurn: Int)
+data class GamesOverview(
+    val games: List<GameSummary>,
+    val records: List<GameRecord>,
+    val myTurn: Int,
+    /** New games you can still start today, per game ("song" / "cover"). */
+    val left: Map<String, Int> = emptyMap()
+)
 
 data class GameOption(val title: String, val artist: String)
 

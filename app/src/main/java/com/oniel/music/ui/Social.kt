@@ -186,7 +186,7 @@ fun RecommendDialog(client: SpinUsClient, target: ActionTarget, onDismiss: () ->
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(checked = on, onCheckedChange = { picked = if (on) picked - f.id else picked + f.id })
-                                    ListenerAvatar(userName = f.name, sizeDp = 32.dp)
+                                    UserAvatar(userName = f.name, sizeDp = 32.dp)
                                     Spacer(Modifier.width(10.dp))
                                     Text(f.name, style = MaterialTheme.typography.bodyLarge)
                                 }
@@ -320,7 +320,7 @@ fun AddFriendDialog(client: SpinUsClient, onDismiss: () -> Unit) {
                             Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ListenerAvatar(userName = p.name, sizeDp = 36.dp)
+                            UserAvatar(userName = p.name, sizeDp = 36.dp)
                             Spacer(Modifier.width(10.dp))
                             Text(p.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                             when (p.relation) {

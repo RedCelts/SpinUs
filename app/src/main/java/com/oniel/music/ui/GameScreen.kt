@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
 import kotlinx.coroutines.withContext
@@ -239,10 +240,14 @@ fun GameScreen(
 
     val g = game
     val accent = if (isCover) GameColors.letters[1] else GameColors.letters[0]
+    // Time running out: the screen shakes and the edges pulse red.
+    val panic = if (phase == Phase.PLAYING && g != null) panicLevel(elapsed, g.maxMs / 1000f) else 0f
+    val shakeDp = panicShake(panic)
     GameBackground(accent) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { translationX = shakeDp.dp.toPx() }
                 .statusBarsPadding()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
@@ -306,6 +311,7 @@ fun GameScreen(
                 )
             }
         }
+        PanicEdges(panic)
     }
 }
 

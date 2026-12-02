@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -314,38 +315,60 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        // Badge: recommendations from friends not seen yet.
-                        androidx.compose.material3.BadgedBox(
-                            badge = {
-                                if (Inbox.unread > 0) {
-                                    androidx.compose.material3.Badge {
-                                        Text(if (Inbox.unread > 99) "99+" else Inbox.unread.toString())
-                                    }
+                    val myName = client.userName.orEmpty()
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val avatarScope = rememberCoroutineScope()
+                    // Change picture: pick a photo, shrink it, upload.
+                    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+                    ) { uri ->
+                        if (uri != null) avatarScope.launch {
+                            try {
+                                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    shrinkPhoto(ctx, uri)
                                 }
+                                client.uploadAvatar(bytes)
+                                Avatars.refresh(client)
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(ctx, "Couldn't change the picture", android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = "Profile",
-                                modifier = Modifier.size(36.dp),
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
                         }
+                    }
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
+                        if (myName.isNotBlank()) UserAvatar(userName = myName, sizeDp = 36.dp)
+                        else Icon(
+                            imageVector = Icons.Filled.AccountCircle,
+                            contentDescription = "Profile",
+                            modifier = Modifier.size(36.dp),
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
                     }
                     DropdownMenu(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_friends)) },
-                            trailingIcon = {
-                                if (Inbox.unread > 0) {
-                                    androidx.compose.material3.Badge { Text(Inbox.unread.toString()) }
-                                }
-                            },
-                            onClick = { menuOpen = false; onOpenFriends() }
+                            text = { Text("Change picture") },
+                            onClick = {
+                                menuOpen = false
+                                pickPhoto.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            }
                         )
+                        if (Avatars.urlFor(myName) != null) {
+                            DropdownMenuItem(
+                                text = { Text("Remove picture") },
+                                onClick = {
+                                    menuOpen = false
+                                    avatarScope.launch {
+                                        try { client.deleteAvatar(); Avatars.refresh(client) } catch (e: Exception) { }
+                                    }
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_stats)) },
                             onClick = { menuOpen = false; onOpenStats() }
@@ -740,4 +763,22 @@ object HomeCache {
         mixes = emptyList()
         additions = emptyList()
     }
+}
+
+
+/** A picked photo to upload: as is when small enough (the server keeps it upright and crops it), else shrunk. */
+internal fun shrinkPhoto(context: android.content.Context, uri: android.net.Uri): ByteArray {
+    val cr = context.contentResolver
+    val raw = cr.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("can't read the photo")
+    if (raw.size <= 7 * 1024 * 1024) return raw
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1024) sample *= 2
+    val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size,
+        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: throw java.io.IOException("not an image")
+    val out = java.io.ByteArrayOutputStream()
+    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+    return out.toByteArray()
 }

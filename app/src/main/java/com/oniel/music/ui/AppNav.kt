@@ -1,5 +1,7 @@
 package com.oniel.music.ui
 
+import kotlinx.coroutines.launch
+
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -145,7 +147,9 @@ fun OnielMusicApp() {
     // A friend's reaction (sent from their Friends list) shows as a toast.
     DisposableEffect(Unit) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val noticeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
         client.onMessage = { from, text ->
+            noticeScope.launch { Notifier.check(context, client) }
             main.post {
                 val label = if (from.isBlank()) text else "$from: $text"
                 android.widget.Toast.makeText(context.applicationContext, label, android.widget.Toast.LENGTH_SHORT).show()
@@ -153,6 +157,7 @@ fun OnielMusicApp() {
         }
         // Recommendations and friend requests: badge + a short note.
         client.onInbox = { kind, from, unread ->
+            noticeScope.launch { Notifier.check(context, client) }
             main.post {
                 Inbox.unread = unread
                 Inbox.version++
@@ -173,11 +178,24 @@ fun OnielMusicApp() {
 
     // Badge count: on sign-in and every minute while the app is open
     // (covers anything that arrived while the socket was down).
+    // Phone notifications: ask once (Android 13+), then check in the background.
+    val notifyPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { }
     LaunchedEffect(auth) {
         if (auth == null) { Inbox.unread = 0; return@LaunchedEffect }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Notifier.schedule(context)
         var tick = 0
         while (true) {
             try { Inbox.unread = client.unreadRecommendations() } catch (e: Exception) { }
+            Avatars.refresh(client)
+            Notifier.check(context, client)
             SpinUsWidget.refreshFriendsAsync(context)
             // Level-up check every 5 minutes.
             if (tick++ % 5 == 0) {
@@ -243,6 +261,21 @@ fun OnielMusicApp() {
     // attached above; nothing more to do here).
 
     val navController = rememberNavController()
+    // Opened from a notification: go where it points.
+    val openLink = PendingLinks.open
+    LaunchedEffect(openLink, auth) {
+        val target = openLink ?: return@LaunchedEffect
+        if (auth == null) return@LaunchedEffect
+        PendingLinks.open = null
+        kotlinx.coroutines.delay(300) // let the screens set up first
+        try {
+            when {
+                target.startsWith("game:") -> navController.navigate(Routes.game(target.removePrefix("game:")))
+                target == "stats" -> navController.navigate(Routes.STATS)
+                else -> navController.navigate(Routes.FRIENDS) { popUpTo(Routes.HOME); launchSingleTop = true }
+            }
+        } catch (e: Exception) { }
+    }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     // The full player takes the whole screen: no tab bar, no mini player.

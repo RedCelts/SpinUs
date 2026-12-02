@@ -1049,3 +1049,57 @@ async def test_practice_game_against_the_bot(client):
     # Practice games can be thrown away any time.
     g2 = await j(client, "/api/games", h, 201, "POST", {"practice": True})
     await j(client, f"/api/games/{g2['id']}", h, 204, "DELETE")
+
+
+async def test_notifications_avatars_and_daily_limit(client):
+    import io
+    from PIL import Image
+    h, me = await login(client)
+    await j(client, "/api/users", h, 201, "POST", {"name": "Friend", "password": "pw2", "temporary": False})
+    fh, fb = await login(client, "Friend", "pw2", "phone-2")
+    fid = fb["user"]["id"]
+    start = (await j(client, "/api/notifications", fh))["latestId"]
+    await befriend(client, h, fh, fid)
+    feed = await j(client, f"/api/notifications?after={start}", fh)
+    assert [n["kind"] for n in feed["items"]] == ["friend-request"] and "Oniel" in feed["items"][0]["body"]
+    last = feed["latestId"]
+    tracks = (await j(client, "/api/tracks", h))["items"]
+    await j(client, "/api/recommendations", h, 201, "POST",
+            {"itemType": "track", "itemId": tracks[0]["id"], "toUserIds": [fid], "message": "listen!"})
+    g = await j(client, "/api/games", h, 201, "POST", {"friendId": fid, "tzOffsetMinutes": -300})
+    feed = await j(client, f"/api/notifications?after={last}", fh)
+    assert [n["kind"] for n in feed["items"]] == ["recommendation", "game-challenge"]
+    assert "listen!" in feed["items"][0]["body"] and feed["items"][1]["data"]["gameId"] == g["id"]
+    # 2 new games of a kind a day; practice is unlimited.
+    await j(client, "/api/games", h, 201, "POST", {"friendId": fid, "tzOffsetMinutes": -300})
+    r = await client.post("/api/games", headers=h, json={"friendId": fid, "tzOffsetMinutes": -300})
+    assert r.status == 429
+    assert (await j(client, "/api/games?tz=-300", h))["left"] == {"song": 0, "cover": 2}
+    for _ in range(3):
+        await j(client, "/api/games", h, 201, "POST", {"practice": True})
+    # Finishing a game tells both players who won.
+    import spinus_server.games as gm
+    rounds = gm.get(client.server_obj.db, g["id"])["rounds"]
+    mine_start = (await j(client, "/api/notifications", h))["latestId"]
+    for i, rd in enumerate(rounds):
+        await j(client, f"/api/games/{g['id']}/answer", h, 200, "POST", {"round": i, "choice": rd["a"], "ms": 500})
+        await j(client, f"/api/games/{g['id']}/answer", fh, 200, "POST", {"round": i, "choice": rd["a"], "ms": 900})
+    mine = (await j(client, f"/api/notifications?after={mine_start}", h))["items"]
+    assert mine[-1]["kind"] == "game-result" and mine[-1]["title"].startswith("You won")
+    # Practice games don't show once finished; history is limited to 30 days.
+    lst = await j(client, "/api/games", h)
+    assert all(not i["practice"] or i["status"] != "done" for i in lst["items"])
+    client.server_obj.db.x("UPDATE games SET finished = finished - ? , created = created - ? WHERE id=?",
+                           (31 * 86400, 31 * 86400, g["id"]))
+    assert g["id"] not in {i["id"] for i in (await j(client, "/api/games", h))["items"]}
+    # Avatars.
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (200, 30, 30)).save(buf, "PNG")
+    r = await client.put("/api/me/avatar", headers=h, data=buf.getvalue())
+    assert r.status == 200 and (await r.json())["tag"]
+    tags = await j(client, "/api/avatars", fh)
+    assert tags[me["user"]["id"]]["tag"] and tags[fid]["tag"] is None
+    img = await client.get(f"/api/users/{me['user']['id']}/avatar", headers=fh)
+    assert img.status == 200 and Image.open(io.BytesIO(await img.read())).size == (512, 512)
+    await j(client, "/api/me/avatar", h, 204, "DELETE")
+    assert (await client.get(f"/api/users/{me['user']['id']}/avatar", headers=fh)).status == 404

@@ -488,7 +488,7 @@ fun PlayerScreen(
                         Box(
                             modifier = Modifier.clickable { emojiTarget = first }
                         ) {
-                            ListenerAvatar(userName = first.userName, sizeDp = 40.dp)
+                            UserAvatar(userName = first.userName, sizeDp = 40.dp)
                             if (listeners.size > 1) {
                                 Box(
                                     modifier = Modifier

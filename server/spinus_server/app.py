@@ -26,6 +26,7 @@ from .db import Database
 from . import levels
 from .autotag import AutoTagger
 from . import games
+from . import notices
 from .artwork import ArtworkFetcher
 from .library import Library, TRACK_FIELDS, embedded_picture, file_tag, fold
 
@@ -125,6 +126,9 @@ class SpinUs:
         self.config = config
         self.db = Database(config.data / "spinus.db")
         games.install(self.db)
+        notices.install(self.db)
+        games.on_expired_finish = self._game_result_notices
+        self.avatars = config.data / "avatars"
         self.fetched = config.data / "fetched"
         self.library = Library(config.music, self.db, fetched_dir=self.fetched, custom_dir=config.data / "custom")
         self.autotag = AutoTagger(self.library, self.db, None, config.data, rebuild=self._rebuild_sync)
@@ -170,6 +174,11 @@ class SpinUs:
         r.add_get("/api/recommendations/unread", self.unread_recommendations)
         r.add_post("/api/recommendations/read", self.read_recommendations)
         r.add_delete("/api/recommendations/{id}", self.delete_recommendation)
+        r.add_get("/api/notifications", self.notifications)
+        r.add_get("/api/avatars", self.avatar_tags)
+        r.add_put("/api/me/avatar", self.set_avatar)
+        r.add_delete("/api/me/avatar", self.delete_avatar)
+        r.add_get("/api/users/{id}/avatar", self.get_avatar)
         r.add_get("/api/games", self.games_list)
         r.add_post("/api/games", self.game_new)
         r.add_get("/api/games/{id}", self.game_detail)
@@ -524,6 +533,10 @@ class SpinUs:
         other = await self._other(request)
         me = request["auth"]
         relation = self.db.request_friend(me["user_id"], other)
+        if relation == "requested":
+            notices.add(self.db, other, "friend-request", "Friend request", f"{me['user_name']} wants to be friends")
+        else:
+            notices.add(self.db, other, "friend-accepted", "New friend", f"You and {me['user_name']} are now friends")
         await self._notify_friends_change(other, "friend-request" if relation == "requested" else "friend-accepted",
                                           me["user_name"])
         return json_response({"relation": relation})
@@ -594,6 +607,10 @@ class SpinUs:
             message = message[:300]
         for uid in to:
             rid = self.db.add_recommendation(me["user_id"], uid, item_type, item_id, message)
+            item = self.rec_item(item_type, item_id)
+            what = getattr(item, "title", None) or getattr(item, "name", None) or item_type
+            notices.add(self.db, uid, "recommendation", f"{me['user_name']} sent you a{'n' if item_type in ('album', 'artist') else ''} {'song' if item_type == 'track' else item_type}",
+                        what + (f" \u2014 \u201c{message}\u201d" if message else ""), {"itemType": item_type, "itemId": item_id})
             # Live badge update on any of their phones that are open.
             payload = {"type": "recommendation", "id": rid, "from": me["user_name"],
                        "unread": self.unread_total(uid)}
@@ -1036,11 +1053,16 @@ class SpinUs:
                 if f.stat().st_mtime < cutoff:
                     f.unlink(missing_ok=True)
         items, records = [], {}
+        since = time.time() - games.HISTORY_DAYS * 86400
         for g in games.games_of(self.db, uid):
             summary = self._game_summary(g, uid)
-            items.append(summary)
             if summary["practice"]:
+                # Practice: only while it's being played, never in history or records.
+                if summary["status"] != "done":
+                    items.append(summary)
                 continue
+            if summary["status"] != "done" or (g.get("finished") or g["created"]) >= since:
+                items.append(summary)
             opp = summary["opponent"]
             rec = records.setdefault(opp["id"], {"friendId": opp["id"], "name": opp["name"],
                                                  "wins": 0, "losses": 0, "draws": 0})
@@ -1052,9 +1074,15 @@ class SpinUs:
                 rec["draws"] += 1
         order = {"your-turn": 0, "waiting": 1, "done": 2}
         items.sort(key=lambda i: order[i["status"]])
-        return json_response({"items": items[:60],
+        try:
+            tz = int(request.query.get("tz", "0"))
+        except ValueError:
+            tz = 0
+        left = {k: max(0, games.DAILY_LIMIT - games.started_today(self.db, uid, k, tz)) for k in ("song", "cover")}
+        return json_response({"items": items[:200],
                               "records": sorted(records.values(), key=lambda r: r["name"].casefold()),
-                              "myTurn": sum(1 for i in items if i["status"] == "your-turn")})
+                              "myTurn": sum(1 for i in items if i["status"] == "your-turn" and not i["practice"]),
+                              "left": left, "dailyLimit": games.DAILY_LIMIT})
 
     async def game_new(self, request):
         body = await request.json()
@@ -1066,6 +1094,14 @@ class SpinUs:
         kind = str(body.get("kind", "song"))
         if kind not in ("song", "cover"):
             return json_response({"error": "kind is song or cover"}, status=400)
+        if not practice:
+            try:
+                tz = int(body.get("tzOffsetMinutes", 0))
+            except (TypeError, ValueError):
+                tz = 0
+            if games.started_today(self.db, me["user_id"], kind, tz) >= games.DAILY_LIMIT:
+                return json_response({"error": f"You can start {games.DAILY_LIMIT} of these a day. Practice is unlimited.",
+                                      "limit": True}, status=429)
         avoid = games.recent_items(self.db, me["user_id"], other, kind)
         idx = self.library.index
         if kind == "song":
@@ -1079,6 +1115,9 @@ class SpinUs:
             gid = games.create_practice(self.db, me["user_id"], rounds, kind)
         else:
             gid = games.create(self.db, me["user_id"], other, rounds, kind)
+            name = "Cover Reveal" if kind == "cover" else "Guess the Song"
+            notices.add(self.db, other, "game-challenge", "New game",
+                        f"{me['user_name']} challenged you to {name}", {"gameId": gid})
             await self._notify_game(other, "game-challenge", me["user_name"], gid)
         return json_response(self._game_summary(games.get(self.db, gid), me["user_id"]), status=201)
 
@@ -1211,6 +1250,7 @@ class SpinUs:
             self._level_cache.pop(other, None)
             for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):
                 f.unlink(missing_ok=True)
+            self._game_result_notices(g["id"])
             await self._notify_game(other, "game-finished", me["user_name"], g["id"])
         theirs = g["answers"].get((other, n))
         w = games.round_winner(g, n)
@@ -1234,6 +1274,83 @@ class SpinUs:
         for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):
             f.unlink(missing_ok=True)
         return web.Response(status=204)
+
+    # ---- phone notifications
+
+    def _game_result_notices(self, game_id: str):
+        g = games.get_raw(self.db, game_id)
+        if not g or g.get("practice") or not g.get("finished"):
+            return
+        sc = games.score(g)
+        name = "Cover Reveal" if g.get("kind") == "cover" else "Guess the Song"
+        for me, other in ((g["player_a"], g["player_b"]), (g["player_b"], g["player_a"])):
+            mine, theirs = sc["players"][me]["won"], sc["players"][other]["won"]
+            them = self.db.user_name(other) or "your friend"
+            if sc["winner"] == me:
+                title, body = "You won! \U0001F3C6", f"{name} vs {them}: {mine}\u2013{theirs}"
+            elif sc["winner"] == other:
+                title, body = f"{them} won", f"{name}: {mine}\u2013{theirs}. Get them next time!"
+            else:
+                title, body = "It's a draw", f"{name} vs {them}: {mine}\u2013{theirs}"
+            notices.add(self.db, me, "game-result", title, body, {"gameId": g["id"]})
+
+    async def notifications(self, request):
+        uid = self.uid(request)
+        try:
+            after = int(request.query.get("after", "-1"))
+        except ValueError:
+            after = -1
+        if after < 0:
+            # First call from a phone: start from now (no backlog of old notices).
+            return json_response({"items": [], "latestId": notices.latest_id(self.db, uid)})
+        items = notices.after(self.db, uid, after)
+        return json_response({"items": items, "latestId": items[-1]["id"] if items else after})
+
+    # ---- avatars
+
+    def _avatar_path(self, user_id: str) -> Path:
+        return self.avatars / f"{user_id}.jpg"
+
+    async def avatar_tags(self, request):
+        """Picture versions for you and your friends ({userId: {name, tag}}); no tag = no picture."""
+        uid = self.uid(request)
+        out = {}
+        for u in [uid, *self.db.friend_ids(uid)]:
+            p = self._avatar_path(u)
+            out[u] = {"name": self.db.user_name(u) or "", "tag": str(int(p.stat().st_mtime)) if p.is_file() else None}
+        return json_response(out)
+
+    async def set_avatar(self, request):
+        data = await request.read()
+        if not data or len(data) > 8 * 1024 * 1024:
+            return json_response({"error": "send an image up to 8 MB"}, status=400)
+
+        def save():
+            from PIL import Image, ImageOps
+            import io
+            im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+            im = ImageOps.fit(im, (512, 512), Image.LANCZOS)
+            self.avatars.mkdir(parents=True, exist_ok=True)
+            tmp = self._avatar_path(self.uid(request)).with_suffix(".tmp")
+            im.save(tmp, "JPEG", quality=88)
+            tmp.replace(self._avatar_path(self.uid(request)))
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, save)
+        except Exception:
+            return json_response({"error": "that isn't an image"}, status=400)
+        p = self._avatar_path(self.uid(request))
+        return json_response({"tag": str(int(p.stat().st_mtime))})
+
+    async def delete_avatar(self, request):
+        self._avatar_path(self.uid(request)).unlink(missing_ok=True)
+        return web.Response(status=204)
+
+    async def get_avatar(self, request):
+        p = self._avatar_path(request.match_info["id"])
+        if not p.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(p, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=31536000"})
+
 
     # ---- streaming
 
@@ -1300,6 +1417,12 @@ class SpinUs:
             elif kind == "primary":
                 if c := self.library.custom_file("track", t.id):
                     return c, file_tag(c)
+                # A single (no album): the artist's picture, else the song's own cover.
+                art_id = t.album_artist_id or (t.artist_ids[0] if t.artist_ids else None)
+                if art_id and art_id in idx.artists:
+                    src = self._image_source(art_id, "primary", 0)
+                    if src[0]:
+                        return src
                 data = embedded_picture(t.path)
                 return (data, file_tag(t.path)) if data else self._fetched("track", t.id)
             else:
@@ -1754,6 +1877,10 @@ class SpinUs:
             raise web.HTTPNotFound()
         if not await self.presence.send(request.match_info["id"], payload):
             raise web.HTTPNotFound()
+        # Emoji reactions become phone notifications (app-internal messages don't).
+        if target.user_id != a["user_id"] and ":" not in payload["header"]:
+            notices.add(self.db, target.user_id, "reaction", f"{a['user_name']} reacted",
+                        payload["text"] or payload["header"])
         return web.Response(status=204)
 
     # ---- admin web page

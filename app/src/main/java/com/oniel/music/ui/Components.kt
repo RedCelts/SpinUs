@@ -76,10 +76,13 @@ fun CoverImage(
     }
     var attempt by remember(candidates) { mutableStateOf(0) }
     val model = candidates.getOrNull(attempt)
+    // Singles show the artist's picture in a round frame.
+    val shape = if (url?.contains(com.oniel.music.data.SpinUsClient.ROUND_ART) == true) CircleShape
+        else RoundedCornerShape(cornerDp)
     if (model == null) {
         Box(
             modifier = modifier
-                .clip(RoundedCornerShape(cornerDp))
+                .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
@@ -96,7 +99,7 @@ fun CoverImage(
             contentScale = ContentScale.Crop,
             onError = { attempt++ },
             modifier = modifier
-                .clip(RoundedCornerShape(cornerDp))
+                .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         )
     }
@@ -199,6 +202,42 @@ fun ListenerAvatar(
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp
         )
+    }
+}
+
+/** Profile pictures people set (name → user id + version), loaded from the server. */
+object Avatars {
+    var byName by androidx.compose.runtime.mutableStateOf<Map<String, Pair<String, String?>>>(emptyMap())
+    var client: com.oniel.music.data.SpinUsClient? = null
+
+    suspend fun refresh(c: com.oniel.music.data.SpinUsClient) {
+        client = c
+        try {
+            byName = c.getAvatarTags().entries.associate { (id, v) -> v.first to (id to v.second) }
+        } catch (e: Exception) { }
+    }
+
+    fun urlFor(name: String): String? {
+        val (id, tag) = byName[name] ?: return null
+        val c = client ?: return null
+        return tag?.let { try { c.avatarUrl(id, it) } catch (e: Exception) { null } }
+    }
+}
+
+/** A person: their picture if they set one, else a colored circle with their initial. */
+@Composable
+fun UserAvatar(userName: String, modifier: Modifier = Modifier, sizeDp: Dp = 40.dp) {
+    val url = Avatars.urlFor(userName)
+    Box(modifier = modifier.size(sizeDp).clip(CircleShape)) {
+        ListenerAvatar(userName = userName, sizeDp = sizeDp)
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = userName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(sizeDp).clip(CircleShape)
+            )
+        }
     }
 }
 

@@ -911,3 +911,12 @@ families by time of day. Tracks now carry `genres` + `year`
 
 ## v2.7.3 — Games move on by themselves
 - After picking an answer, the result shows for 3 seconds and the next round (or the results) starts on its own; the button counts down and can be tapped to go sooner.
+
+## v2.8.0 — Notifications, profile pictures, games history (server 1.8.0)
+- Phone notifications: friend requests (and accepted), recommendations, new game challenges, game results (won / lost / draw), emoji reactions, and a monthly listening summary (time, plays, top artist, top song) on the 1st. The server keeps a 30-day notice feed; the app checks right away when the live connection says something happened, every minute while open, and every ~15 minutes in the background (WorkManager). Tapping opens Friends, the game, or Stats. Asks for notification permission on Android 13+.
+- Profile pictures: tap your avatar on Home → Change picture / Remove picture (server crops to 512×512). Friends' pictures show in Friends, games, listeners and search.
+- Singles (songs with no album) show the artist's picture, in a round frame.
+- Home avatar menu: Friends removed (it's a tab now).
+- Games tab: only games in progress; finished games are in each friend's history (tap their avatar under "Your record"), last 30 days only. Practice never shows in history.
+- 2 new games of each kind per day (counted from your local midnight); practice unlimited. Cards show how many are left.
+- Last 4 seconds of a round: the screen shakes harder and harder and the edges pulse red.

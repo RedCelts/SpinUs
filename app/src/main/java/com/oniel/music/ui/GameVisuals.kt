@@ -390,7 +390,7 @@ fun ScoreBoard(opponent: String, mine: Int, theirs: Int, big: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
         modifier = Modifier.fillMaxWidth()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ListenerAvatar(userName = "You", sizeDp = if (big) 56.dp else 36.dp)
+            UserAvatar(userName = Avatars.client?.userName ?: "You", sizeDp = if (big) 56.dp else 36.dp)
             Text("You", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
@@ -400,7 +400,7 @@ fun ScoreBoard(opponent: String, mine: Int, theirs: Int, big: Boolean = false) {
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ListenerAvatar(userName = opponent, sizeDp = if (big) 56.dp else 36.dp)
+            UserAvatar(userName = opponent, sizeDp = if (big) 56.dp else 36.dp)
             Text(opponent, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
@@ -414,4 +414,38 @@ private fun gameLerp(a: Color, b: Color, t: Float): Color {
         blue = a.blue + (b.blue - a.blue) * f,
         alpha = a.alpha + (b.alpha - a.alpha) * f
     )
+}
+
+/** How panicked to be: 0 until the last 4 seconds, rising to 1 at time-up. */
+fun panicLevel(elapsed: Float, maxSec: Float): Float = ((elapsed - (maxSec - 4f)) / 4f).coerceIn(0f, 1f)
+
+/** A side-to-side shake (in dp) that gets stronger with [level]. */
+@Composable
+fun panicShake(level: Float): Float {
+    if (level <= 0f) return 0f
+    val t = rememberInfiniteTransition(label = "panic")
+    val x by t.animateFloat(-1f, 1f, infiniteRepeatable(tween(55, easing = LinearEasing), RepeatMode.Reverse), label = "shake")
+    return x * (2f + 6f * level)
+}
+
+/** Red glow pulsing in from the screen edges while time runs out. */
+@Composable
+fun PanicEdges(level: Float) {
+    if (level <= 0f) return
+    val t = rememberInfiniteTransition(label = "edges")
+    val pulse by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(420 - (200 * level).toInt(), easing = FastOutSlowInEasing),
+        RepeatMode.Reverse), label = "pulse")
+    val red = GameColors.wrong
+    val a = (0.35f + 0.5f * level) * pulse
+    Canvas(Modifier.fillMaxSize()) {
+        val e = size.minDimension * (0.18f + 0.10f * level)
+        drawRect(Brush.verticalGradient(listOf(red.copy(alpha = a), Color.Transparent), startY = 0f, endY = e),
+            size = Size(size.width, e))
+        drawRect(Brush.verticalGradient(listOf(Color.Transparent, red.copy(alpha = a)), startY = size.height - e, endY = size.height),
+            topLeft = Offset(0f, size.height - e), size = Size(size.width, e))
+        drawRect(Brush.horizontalGradient(listOf(red.copy(alpha = a), Color.Transparent), startX = 0f, endX = e),
+            size = Size(e, size.height))
+        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, red.copy(alpha = a)), startX = size.width - e, endX = size.width),
+            topLeft = Offset(size.width - e, 0f), size = Size(e, size.height))
+    }
 }

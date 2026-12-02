@@ -54,6 +54,8 @@ class SpinUsClient(
         val APP_CLIENT_NAMES = setOf(CLIENT_NAME, "Oniel Music")
         /** Message headers for stats sharing between SpinUs apps. */
         const val STATS_REQUEST = "onielmusic:stats-request"
+        /** Marks an artwork URL to be drawn in a circle (the server ignores it). */
+        const val ROUND_ART = "&shape=round"
         const val STATS_REPLY = "onielmusic:stats-reply"
         const val CLIENT_VERSION = "2.0.0"
         const val DEFAULT_PORT = 8484
@@ -714,7 +716,8 @@ class SpinUsClient(
         val albumId = track.albumId
         val artistId = track.artistId
         if (albumId != null && track.imageTag != null) return imageUrl(albumId, track.imageTag, width)
-        if (albumId == null) return imageUrl(track.id, track.imageTag, width) // embedded or downloaded cover
+        // A single (no album): the server sends the artist's picture (else the song's cover); shown round.
+        if (albumId == null) return imageUrl(track.id, track.imageTag, width) + ROUND_ART
         if (artistId != null) return imageUrl(artistId, null, width)
         return imageUrl(albumId, null, width)
     }
@@ -780,7 +783,7 @@ class SpinUsClient(
 
     /** Your games (your turn first), and your record against each friend. */
     suspend fun getGames(): GamesOverview {
-        val j = getJson("/api/games", "games")
+        val j = getJson("/api/games?tz=${tzOffsetMinutes()}", "games")
         val items = j.optJSONArray("items") ?: JSONArray()
         val recs = j.optJSONArray("records") ?: JSONArray()
         return GamesOverview(
@@ -791,16 +794,27 @@ class SpinUsClient(
                         it.optInt("losses"), it.optInt("draws"))
                 }
             },
-            myTurn = j.optInt("myTurn")
+            myTurn = j.optInt("myTurn"),
+            left = j.optJSONObject("left")?.let { l -> mapOf("song" to l.optInt("song", 2), "cover" to l.optInt("cover", 2)) }
+                ?: emptyMap()
         )
     }
 
     /** Challenge a friend to "song" (Guess the Song) or "cover" (Cover Reveal): the server picks the rounds. */
     suspend fun newGame(friendId: String?, kind: String = "song", practice: Boolean = false): GameSummary {
-        val body = JSONObject().put("kind", kind)
+        val body = JSONObject().put("kind", kind).put("tzOffsetMinutes", tzOffsetMinutes())
         if (practice) body.put("practice", true) else body.put("friendId", friendId)
-        val res = executeRaw(authedRequest("/api/games").post(body.json()).build(), "new game")
-            ?: throw IOException("new game failed")
+        // Read the reply ourselves: the daily limit comes back as 429 with a message to show.
+        val res = withContext(Dispatchers.IO) {
+            http.newCall(authedRequest("/api/games").post(body.json()).build()).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) {
+                    val msg = try { JSONObject(text).optString("error") } catch (e: Exception) { "" }
+                    throw IOException(msg.ifBlank { "new game failed (HTTP ${r.code})" })
+                }
+                text
+            }
+        }
         return JSONObject(res).toGameSummary()
     }
 
@@ -863,6 +877,51 @@ class SpinUsClient(
     /** Decline a challenge you haven't started. */
     suspend fun declineGame(gameId: String) {
         executeRaw(authedRequest("/api/games/$gameId").delete().build(), "decline")
+    }
+
+    private fun tzOffsetMinutes(): Int =
+        java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+
+    // ---- Phone notifications ----
+
+    data class Notice(val id: Long, val kind: String, val title: String, val body: String, val gameId: String?)
+
+    /** Notices after [afterId] (-1 = just tell me the latest id), and the id to ask after next time. */
+    suspend fun getNotifications(afterId: Long): Pair<List<Notice>, Long> {
+        val j = getJson("/api/notifications?after=$afterId", "notifications")
+        val arr = j.optJSONArray("items") ?: JSONArray()
+        val items = (0 until arr.length()).map { i ->
+            val n = arr.getJSONObject(i)
+            Notice(n.optLong("id"), n.optString("kind"), n.optString("title"), n.optString("body"),
+                n.optJSONObject("data")?.optStringOrNull("gameId"))
+        }
+        return items to j.optLong("latestId", afterId)
+    }
+
+    // ---- Avatars ----
+
+    /** userId → (name, picture version or null) for you and your friends. */
+    suspend fun getAvatarTags(): Map<String, Pair<String, String?>> {
+        val j = getJson("/api/avatars", "avatars")
+        return j.keys().asSequence().associateWith { id ->
+            val o = j.getJSONObject(id)
+            o.optString("name") to o.optStringOrNull("tag")
+        }
+    }
+
+    fun avatarUrl(userId: String, tag: String): String =
+        "${requireBaseUrl()}/api/users/$userId/avatar?v=$tag&token=${enc(token ?: "")}"
+
+    /** Upload a new profile picture (JPEG/PNG bytes); returns its version. */
+    suspend fun uploadAvatar(bytes: ByteArray): String {
+        val req = authedRequest("/api/me/avatar")
+            .put(bytes.toRequestBody("image/jpeg".toMediaType())).build()
+        val res = executeRaw(req, "avatar") ?: throw IOException("upload failed")
+        return JSONObject(res).optString("tag")
+    }
+
+    suspend fun deleteAvatar() {
+        executeRaw(authedRequest("/api/me/avatar").delete().build(), "avatar")
     }
 
     // ---- Internals ----

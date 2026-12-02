@@ -1,6 +1,8 @@
 package com.oniel.music.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,6 +88,8 @@ fun FriendsScreen(
     var pickOpponent by remember { mutableStateOf<String?>(null) }
     // Friend whose Play button was tapped: choose which game.
     var pickGameFor by remember { mutableStateOf<com.oniel.music.data.Friend?>(null) }
+    // Friend whose game history is open.
+    var historyFor by remember { mutableStateOf<com.oniel.music.data.GameRecord?>(null) }
     var tab by rememberSaveable { mutableStateOf(0) }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -112,7 +116,7 @@ fun FriendsScreen(
                 val g = client.newGame(friend.id, kind)
                 onOpenGame(g.id)
             } catch (e: Exception) {
-                android.widget.Toast.makeText(context, "Couldn't start a game", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, e.message ?: "Couldn't start a game", android.widget.Toast.LENGTH_LONG).show()
             }
             starting = false
         }
@@ -243,21 +247,23 @@ fun FriendsScreen(
                     GameCard(
                         title = "\uD83C\uDFB5 Guess the Song",
                         about = "10 songs you both know, 8 seconds each from the middle. Fastest right answer wins the round.",
-                        enabled = friends.isNotEmpty() && !starting,
+                        enabled = friends.isNotEmpty() && !starting && (gamesData?.left?.get("song") ?: 2) > 0,
+                        left = gamesData?.left?.get("song"),
                         onNew = { pickOpponent = "song" },
                         onPractice = { practice("song") }
                     )
                     GameCard(
                         title = "\uD83D\uDDBC\uFE0F Cover Reveal",
                         about = "5 album covers that start blurry and come into focus. Name the album or artist first to win the round.",
-                        enabled = friends.isNotEmpty() && !starting,
+                        enabled = friends.isNotEmpty() && !starting && (gamesData?.left?.get("cover") ?: 2) > 0,
+                        left = gamesData?.left?.get("cover"),
                         onNew = { pickOpponent = "cover" },
                         onPractice = { practice("cover") }
                     )
                 }
                 val gameList = gamesData?.games.orEmpty()
+                // Games being played; finished ones are in each friend's history.
                 val active = gameList.filter { it.status != "done" }
-                val finished = gameList.filter { it.status == "done" }.take(5)
                 items(active, key = { "g-" + it.id }) { g ->
                     GameRow(
                         g = g,
@@ -267,30 +273,38 @@ fun FriendsScreen(
                         } else null
                     )
                 }
-                items(finished, key = { "gd-" + it.id }) { g -> GameRow(g = g, onOpen = { onOpenGame(g.id) }) }
                 val records = gamesData?.records.orEmpty()
                 if (records.isNotEmpty()) {
                     item {
                         Text(
-                            "Records",
+                            "Your record · tap a friend for the last 30 days",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp)
+                            modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
                         )
-                    }
-                    items(records, key = { "r-" + it.friendId }) { r ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(r.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "${r.wins}W  ${r.losses}L" + if (r.draws > 0) "  ${r.draws}D" else "",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    r.wins > r.losses -> androidx.compose.ui.graphics.Color(0xFF66BB6A)
-                                    r.wins < r.losses -> androidx.compose.ui.graphics.Color(0xFFEF5350)
-                                    else -> MaterialTheme.colorScheme.onSurface
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(records, key = { "r-" + it.friendId }) { r ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                                        .clickable { historyFor = r }
+                                        .padding(6.dp)
+                                ) {
+                                    UserAvatar(userName = r.name, sizeDp = 56.dp)
+                                    Text(r.name, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                    Text(
+                                        "${r.wins}W ${r.losses}L" + if (r.draws > 0) " ${r.draws}D" else "",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when {
+                                            r.wins > r.losses -> androidx.compose.ui.graphics.Color(0xFF22B573)
+                                            r.wins < r.losses -> androidx.compose.ui.graphics.Color(0xFFE5484D)
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -408,6 +422,33 @@ fun FriendsScreen(
         }
     }
 
+    historyFor?.let { r ->
+        val played = gamesData?.games.orEmpty().filter { it.opponentId == r.friendId && it.status == "done" && !it.practice }
+        AlertDialog(
+            onDismissRequest = { historyFor = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    UserAvatar(userName = r.name, sizeDp = 36.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("vs ${r.name}")
+                }
+            },
+            text = {
+                Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    Text("Last 30 days", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (played.isEmpty()) {
+                        Text("No finished games in the last 30 days.", modifier = Modifier.padding(top = 8.dp))
+                    }
+                    played.forEach { g ->
+                        GameRow(g = g, onOpen = { historyFor = null; onOpenGame(g.id) })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { historyFor = null }) { Text("Close") } }
+        )
+    }
+
     pickGameFor?.let { f ->
         AlertDialog(
             onDismissRequest = { pickGameFor = null },
@@ -415,14 +456,21 @@ fun FriendsScreen(
             text = {
                 Column {
                     listOf("song" to "\uD83C\uDFB5 Guess the Song", "cover" to "\uD83D\uDDBC\uFE0F Cover Reveal").forEach { (kind, label) ->
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.bodyLarge,
+                        val left = gamesData?.left?.get(kind) ?: 2
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { pickGameFor = null; challenge(f, kind) }
-                                .padding(vertical = 12.dp)
-                        )
+                                .clickable(enabled = left > 0) { pickGameFor = null; challenge(f, kind) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
+                                color = if (left > 0) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                            Text(if (left > 0) "$left left today" else "none left today",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             },
@@ -445,7 +493,7 @@ fun FriendsScreen(
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ListenerAvatar(userName = f.name, sizeDp = 32.dp)
+                            UserAvatar(userName = f.name, sizeDp = 32.dp)
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(f.name, style = MaterialTheme.typography.bodyLarge)
                         }
@@ -504,7 +552,7 @@ fun FriendsScreen(
 }
 
 @Composable
-private fun GameCard(title: String, about: String, enabled: Boolean, onNew: () -> Unit, onPractice: () -> Unit) {
+private fun GameCard(title: String, about: String, enabled: Boolean, left: Int?, onNew: () -> Unit, onPractice: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
@@ -513,6 +561,14 @@ private fun GameCard(title: String, about: String, enabled: Boolean, onNew: () -
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
             androidx.compose.material3.Button(onClick = onNew, enabled = enabled) { Text("Play a friend") }
             androidx.compose.material3.OutlinedButton(onClick = onPractice) { Text("\uD83E\uDD16 Practice") }
+        }
+        if (left != null) {
+            Text(
+                if (left > 0) "$left new game${if (left == 1) "" else "s"} left today · practice is unlimited"
+                else "No new games left today (2 a day) · practice is unlimited",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary
+            )
         }
         Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -536,7 +592,7 @@ private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onD
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ListenerAvatar(userName = g.opponentName, sizeDp = 40.dp)
+        UserAvatar(userName = g.opponentName, sizeDp = 40.dp)
         Spacer(modifier = Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -595,7 +651,7 @@ private fun PersonRow(name: String, subtitle: String? = null, actions: @Composab
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ListenerAvatar(userName = name, sizeDp = 40.dp)
+        UserAvatar(userName = name, sizeDp = 40.dp)
         Spacer(modifier = Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodyLarge)

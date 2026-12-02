@@ -25,6 +25,11 @@ EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
 EXPIRED = -2  # choice recorded for rounds not played before the game expired
 BOT = "bot"  # the practice opponent (practice games store player_b = player_a)
 BOT_NAME = "SpinUs Bot"
+DAILY_LIMIT = 2  # new challenges per game per day (practice is unlimited)
+HISTORY_DAYS = 30  # finished games shown for this long
+
+# Called with a game id when a game ends by expiring (set by the server, for notifications).
+on_expired_finish = None
 
 
 class Taste:
@@ -307,11 +312,29 @@ def expire(db, now: float | None = None) -> list[str]:
                                         (row["id"], p, i, EXPIRED, MAX_MS, 0, now))
             db.conn.execute("UPDATE games SET finished=? WHERE id=?", (now, row["id"]))
         ended.append(row["id"])
+        if on_expired_finish:
+            try:
+                on_expired_finish(row["id"])
+            except Exception:
+                pass
     return ended
+
+
+def started_today(db, uid: str, kind: str, tz_offset_min: int = 0, now: float | None = None) -> int:
+    """New (non-practice) games of [kind] this player started since their local midnight."""
+    now = now or time.time()
+    local = now + tz_offset_min * 60
+    midnight = now - (local % 86400)
+    return db.q("SELECT COUNT(*) c FROM games WHERE player_a=? AND kind=? AND practice=0 AND created>=?",
+                (uid, kind, midnight))[0]["c"]
 
 
 def get(db, gid: str) -> dict | None:
     expire(db)
+    return _load(db, gid)
+
+
+def get_raw(db, gid: str) -> dict | None:
     return _load(db, gid)
 
 

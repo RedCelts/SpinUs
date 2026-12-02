@@ -15,9 +15,13 @@ object Inbox {
 
 /** A friend QR link (spinus://friend/<code>) the app was opened with, waiting to be used. */
 object PendingLinks {
+    const val EXTRA_OPEN = "spinus_open"
     var friendCode by mutableStateOf<String?>(null)
+    /** From a tapped notification: "friends", "game:<id>" or "stats". */
+    var open by mutableStateOf<String?>(null)
 
     fun take(intent: Intent?) {
+        intent?.getStringExtra(EXTRA_OPEN)?.let { open = it; intent.removeExtra(EXTRA_OPEN) }
         val uri = intent?.data ?: return
         if (uri.scheme == "spinus" && uri.host == "friend") {
             uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { friendCode = it }
