@@ -1,5 +1,6 @@
 package com.oniel.music.ui
 
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -655,19 +656,18 @@ internal fun GameCard(
  */
 @Composable
 private fun GameBanner(kind: String, modifier: Modifier) {
-    val C = androidx.compose.ui.graphics.Color
     val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "banner")
     val phase by inf.animateFloat(0f, (2 * Math.PI).toFloat(),
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(4000,
             easing = androidx.compose.animation.core.LinearEasing)), label = "wave")
     val song = kind == "song"
-    val bg = if (song) listOf(C(0xFF2A1268), C(0xFF7B2FBF), C(0xFFF2892B)) else listOf(C(0xFF0D3A86), C(0xFF6A2FE0), C(0xFFFF5E8A))
+    val bg = if (song) listOf(androidx.compose.ui.graphics.Color(0xFF2A1268), androidx.compose.ui.graphics.Color(0xFF7B2FBF), androidx.compose.ui.graphics.Color(0xFFF2892B)) else listOf(androidx.compose.ui.graphics.Color(0xFF0D3A86), androidx.compose.ui.graphics.Color(0xFF6A2FE0), androidx.compose.ui.graphics.Color(0xFFFF5E8A))
     Box(modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(bg))) {
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             // Glow behind the center.
-            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(C.White.copy(alpha = 0.25f), C.Transparent),
+            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f), androidx.compose.ui.graphics.Color.Transparent),
                 center = androidx.compose.ui.geometry.Offset(w * 0.4f, h * 0.5f), radius = h),
                 radius = h, center = androidx.compose.ui.geometry.Offset(w * 0.4f, h * 0.5f))
             if (song) {
@@ -681,13 +681,13 @@ private fun GameBanner(kind: String, modifier: Modifier) {
                         kotlin.math.cos(i * 0.13f - phase * 0.5f)
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                val neon = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(C(0xFF5CE1FF), C(0xFFFF6BD5), C(0xFFFFC24B)))
+                val neon = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.Color(0xFF5CE1FF), androidx.compose.ui.graphics.Color(0xFFFF6BD5), androidx.compose.ui.graphics.Color(0xFFFFC24B)))
                 drawPath(path, neon, alpha = 0.35f, style = androidx.compose.ui.graphics.drawscope.Stroke(9.dp.toPx()))
                 drawPath(path, neon, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
                 // Equalizer on the right.
                 for (i in 0 until 6) {
                     val bh = h * (0.2f + 0.45f * ((kotlin.math.sin(phase * 2 + i * 1.1f) + 1f) / 2f))
-                    drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(C(0xFFFFE08A), C(0xFFFF7A3D))),
+                    drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color(0xFFFFE08A), androidx.compose.ui.graphics.Color(0xFFFF7A3D))),
                         topLeft = androidx.compose.ui.geometry.Offset(w * 0.78f + i * 9.dp.toPx(), h * 0.78f - bh),
                         size = androidx.compose.ui.geometry.Size(6.dp.toPx(), bh),
                         cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
@@ -703,19 +703,19 @@ private fun GameBanner(kind: String, modifier: Modifier) {
                         val tl = androidx.compose.ui.geometry.Offset(cx - cs / 2, h / 2 - cs / 2)
                         if (clarity < 1f) {
                             // Soft halo = blur.
-                            drawRoundRect(C.White.copy(alpha = 0.10f),
+                            drawRoundRect(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
                                 topLeft = androidx.compose.ui.geometry.Offset(tl.x - 10f, tl.y - 10f),
                                 size = androidx.compose.ui.geometry.Size(cs + 20f, cs + 20f),
                                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(18.dp.toPx()))
                         }
                         drawRoundRect(androidx.compose.ui.graphics.Brush.linearGradient(
-                            listOf(C(0xFFFFC24B).copy(alpha = clarity), C(0xFFFF4F8B).copy(alpha = clarity), C(0xFF5C6BFF).copy(alpha = clarity)),
+                            listOf(androidx.compose.ui.graphics.Color(0xFFFFC24B).copy(alpha = clarity), androidx.compose.ui.graphics.Color(0xFFFF4F8B).copy(alpha = clarity), androidx.compose.ui.graphics.Color(0xFF5C6BFF).copy(alpha = clarity)),
                             start = tl, end = androidx.compose.ui.geometry.Offset(tl.x + cs, tl.y + cs)),
                             topLeft = tl, size = androidx.compose.ui.geometry.Size(cs, cs),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
-                        drawCircle(C.Black.copy(alpha = 0.25f * clarity), cs * 0.22f,
+                        drawCircle(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.25f * clarity), cs * 0.22f,
                             center = androidx.compose.ui.geometry.Offset(cx, h / 2))
-                        drawCircle(C.White.copy(alpha = 0.7f * clarity), cs * 0.05f,
+                        drawCircle(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f * clarity), cs * 0.05f,
                             center = androidx.compose.ui.geometry.Offset(cx, h / 2))
                     }
                 }
@@ -724,9 +724,9 @@ private fun GameBanner(kind: String, modifier: Modifier) {
         // Emoji art on top.
         if (song) {
             Text("\uD83C\uDFA7", fontSize = 64.sp, modifier = Modifier.align(Alignment.Center))
-            Text("\u266B", fontSize = 26.sp, color = C(0xFFFFC24B), modifier = Modifier.align(Alignment.TopStart).padding(18.dp))
-            Text("\u266A", fontSize = 22.sp, color = C(0xFFB78CFF), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp, start = 120.dp))
-            Text("\u266A", fontSize = 24.sp, color = C(0xFFFFE08A), modifier = Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 70.dp))
+            Text("\u266B", fontSize = 26.sp, color = androidx.compose.ui.graphics.Color(0xFFFFC24B), modifier = Modifier.align(Alignment.TopStart).padding(18.dp))
+            Text("\u266A", fontSize = 22.sp, color = androidx.compose.ui.graphics.Color(0xFFB78CFF), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp, start = 120.dp))
+            Text("\u266A", fontSize = 24.sp, color = androidx.compose.ui.graphics.Color(0xFFFFE08A), modifier = Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 70.dp))
         } else {
             Text("\uD83D\uDD0D", fontSize = 40.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp))
             Text("\u2728", fontSize = 22.sp, modifier = Modifier.align(Alignment.TopStart).padding(16.dp))
