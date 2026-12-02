@@ -920,3 +920,10 @@ families by time of day. Tracks now carry `genres` + `year`
 - Games tab: only games in progress; finished games are in each friend's history (tap their avatar under "Your record"), last 30 days only. Practice never shows in history.
 - 2 new games of each kind per day (counted from your local midnight); practice unlimited. Cards show how many are left.
 - Last 4 seconds of a round: the screen shakes harder and harder and the edges pulse red.
+
+## v2.8.1 — Modern game look
+- Games always on a dark stage: night blue → plum with drifting bokeh lights and faint notes; white text; gold accents.
+- Score on a frosted glass panel; round dots glow; vinyl with grooves and sheen inside a glowing gold timer ring with a spark at its tip (turns red at the end); glowing gold equalizer.
+- Answers in a 2 × 2 grid of glass tiles with glossy colored A/B/C/D badges, titles on 2 lines.
+- Games tab: each game is a card with a drawn banner (neon waveform + headphones; fanned covers going from blurry to sharp), big title, rounds chip, gold "Play a friend" pill and "Practice" pill.
+- Debug builds: `--es demo song|cover|answered|panic|games` shows these screens with sample data; the "UI screenshots" workflow (push to shots/**) photographs them on an emulator and publishes to the shots-out branch.
