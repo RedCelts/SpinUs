@@ -90,6 +90,20 @@ fun FriendsScreen(
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    fun practice(kind: String) {
+        if (starting) return
+        starting = true
+        scope.launch {
+            try {
+                val g = client.newGame(null, kind, practice = true)
+                onOpenGame(g.id)
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(context, "Couldn't start practice", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            starting = false
+        }
+    }
+
     fun challenge(friend: com.oniel.music.data.Friend, kind: String) {
         if (starting) return
         starting = true
@@ -230,13 +244,15 @@ fun FriendsScreen(
                         title = "\uD83C\uDFB5 Guess the Song",
                         about = "10 songs you both know, 5 seconds each from the middle. Fastest right answer wins the round.",
                         enabled = friends.isNotEmpty() && !starting,
-                        onNew = { pickOpponent = "song" }
+                        onNew = { pickOpponent = "song" },
+                        onPractice = { practice("song") }
                     )
                     GameCard(
                         title = "\uD83D\uDDBC\uFE0F Cover Reveal",
                         about = "5 album covers that start blurry and come into focus. Name the album or artist first to win the round.",
                         enabled = friends.isNotEmpty() && !starting,
-                        onNew = { pickOpponent = "cover" }
+                        onNew = { pickOpponent = "cover" },
+                        onPractice = { practice("cover") }
                     )
                 }
                 val gameList = gamesData?.games.orEmpty()
@@ -246,7 +262,7 @@ fun FriendsScreen(
                     GameRow(
                         g = g,
                         onOpen = { onOpenGame(g.id) },
-                        onDecline = if (g.status == "your-turn" && !g.iChallenged && g.myAnswered == 0) {
+                        onDecline = if (g.practice || (g.status == "your-turn" && !g.iChallenged && g.myAnswered == 0)) {
                             { friendAction { client.declineGame(g.id) } }
                         } else null
                     )
@@ -488,12 +504,15 @@ fun FriendsScreen(
 }
 
 @Composable
-private fun GameCard(title: String, about: String, enabled: Boolean, onNew: () -> Unit) {
+private fun GameCard(title: String, about: String, enabled: Boolean, onNew: () -> Unit, onPractice: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f))
-            androidx.compose.material3.Button(onClick = onNew, enabled = enabled) { Text("New game") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+            androidx.compose.material3.Button(onClick = onNew, enabled = enabled) { Text("Play a friend") }
+            androidx.compose.material3.OutlinedButton(onClick = onPractice) { Text("\uD83E\uDD16 Practice") }
         }
         Text(about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -543,7 +562,9 @@ private fun GameRow(g: com.oniel.music.data.GameSummary, onOpen: () -> Unit, onD
             )
         }
         if (onDecline != null) {
-            TextButton(onClick = onDecline) { Text(stringResource(R.string.friend_decline)) }
+            TextButton(onClick = onDecline) {
+                Text(if (g.practice) "Discard" else stringResource(R.string.friend_decline))
+            }
         }
         when (g.status) {
             "your-turn" -> androidx.compose.material3.Button(onClick = onOpen) { Text("Play") }

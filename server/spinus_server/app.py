@@ -976,7 +976,8 @@ class SpinUs:
     # ---- Guess the Song
 
     def games_my_turn(self, uid: str) -> int:
-        return sum(1 for g in games.games_of(self.db, uid) if self._game_status(g, uid) == "your-turn")
+        return sum(1 for g in games.games_of(self.db, uid)
+                   if not g.get("practice") and self._game_status(g, uid) == "your-turn")
 
     @staticmethod
     def _game_status(g: dict, uid: str) -> str:
@@ -996,7 +997,9 @@ class SpinUs:
         if sc["winner"] is not None:
             result = "draw" if sc["winner"] == "" else "win" if sc["winner"] == uid else "loss"
         return {
-            "id": g["id"], "opponent": {"id": other, "name": self.db.user_name(other) or "?"},
+            "id": g["id"],
+            "opponent": {"id": other, "name": games.BOT_NAME if g.get("practice") else self.db.user_name(other) or "?"},
+            "practice": bool(g.get("practice")),
             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(g["created"])),
             "rounds": len(g["rounds"]), "status": self._game_status(g, uid), "iChallenged": g["player_a"] == uid,
             "kind": g.get("kind") or "song",
@@ -1014,6 +1017,8 @@ class SpinUs:
         return g
 
     async def _notify_game(self, user_id: str, kind: str, from_name: str, game_id: str):
+        if user_id == games.BOT:
+            return
         g = games.get(self.db, game_id)
         payload = {"type": kind, "from": from_name, "gameId": game_id, "unread": self.unread_total(user_id),
                    "game": (g or {}).get("kind") or "song"}
@@ -1034,6 +1039,8 @@ class SpinUs:
         for g in games.games_of(self.db, uid):
             summary = self._game_summary(g, uid)
             items.append(summary)
+            if summary["practice"]:
+                continue
             opp = summary["opponent"]
             rec = records.setdefault(opp["id"], {"friendId": opp["id"], "name": opp["name"],
                                                  "wins": 0, "losses": 0, "draws": 0})
@@ -1052,8 +1059,9 @@ class SpinUs:
     async def game_new(self, request):
         body = await request.json()
         me = request["auth"]
-        other = str(body.get("friendId", ""))
-        if other not in self.db.friend_ids(me["user_id"]):
+        practice = bool(body.get("practice"))
+        other = me["user_id"] if practice else str(body.get("friendId", ""))
+        if not practice and other not in self.db.friend_ids(me["user_id"]):
             return json_response({"error": "you can only challenge friends"}, status=400)
         kind = str(body.get("kind", "song"))
         if kind not in ("song", "cover"):
@@ -1067,8 +1075,11 @@ class SpinUs:
         if not rounds:
             what = "songs" if kind == "song" else "albums with cover art"
             return json_response({"error": f"the library needs at least 4 {what}"}, status=409)
-        gid = games.create(self.db, me["user_id"], other, rounds, kind)
-        await self._notify_game(other, "game-challenge", me["user_name"], gid)
+        if practice:
+            gid = games.create_practice(self.db, me["user_id"], rounds, kind)
+        else:
+            gid = games.create(self.db, me["user_id"], other, rounds, kind)
+            await self._notify_game(other, "game-challenge", me["user_name"], gid)
         return json_response(self._game_summary(games.get(self.db, gid), me["user_id"]), status=201)
 
     def _album_has_art(self, alb) -> bool:
@@ -1217,7 +1228,7 @@ class SpinUs:
         g = self._game_for(request)
         uid = self.uid(request)
         started = any(u == uid for (u, _) in g["answers"])
-        if g.get("finished") or g["player_a"] == uid or started:
+        if not g.get("practice") and (g.get("finished") or g["player_a"] == uid or started):
             return json_response({"error": "only a challenge you haven't started can be declined"}, status=409)
         games.delete(self.db, g["id"])
         for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):

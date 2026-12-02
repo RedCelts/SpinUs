@@ -902,3 +902,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - Cover Reveal: cover in a shadowed frame with a green-to-red timer bar.
 - Choices are colored A/B/C/D cards that slide in one after another and squish when pressed; right answer turns green ✓, a wrong pick red ✕ with a shake, the rest fade.
 - Right answer: confetti; round won: floating "+10 XP". Results: bouncing trophy, big score board, XP earned, confetti on a win, round-by-round cards.
+
+## v2.7.2 — Practice games (server 1.7.1)
+- Each game card has 🤖 Practice: play Guess the Song or Cover Reveal against SpinUs Bot, no friend needed. Songs/covers are picked from what you play and like.
+- The bot is right about 2 times in 3, answering in 2–9 s (songs) or 3.5–11 s (covers); its answer shows after yours, same scoring.
+- Practice gives no XP, doesn't count in records or the badge, and can be discarded any time.

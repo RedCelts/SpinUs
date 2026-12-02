@@ -289,6 +289,7 @@ fun GameScreen(
                     picked = picked,
                     result = result,
                     opponent = g.summary.opponentName,
+                    practice = g.summary.practice,
                     client = client,
                     cover = if (isCover) coverBitmap else null,
                     onPick = { submit(it) },
@@ -371,6 +372,7 @@ private fun RoundView(
     picked: Int,
     result: com.oniel.music.data.GameAnswerResult?,
     opponent: String,
+    practice: Boolean,
     client: SpinUsClient,
     cover: android.graphics.Bitmap?,
     onPick: (Int) -> Unit,
@@ -412,7 +414,7 @@ private fun RoundView(
                                         )
                                     }
                                 }
-                                if (result.winner == "me") XpPop("+10 XP", round.index)
+                                if (result.winner == "me" && !practice) XpPop("+10 XP", round.index)
                             }
                             Spacer(Modifier.height(10.dp))
                             Text(rv?.title ?: t?.title ?: round.options.getOrNull(result.answer)?.title.orEmpty(),
@@ -494,7 +496,7 @@ private fun RoundView(
                     fontWeight = FontWeight.Black, fontSize = 24.sp,
                     color = if (me.correct) GameColors.right else GameColors.wrong
                 )
-                Text(theirLine(opponent, result.theirs, result.winner), style = MaterialTheme.typography.bodyMedium,
+                Text(theirLine(opponent, result.theirs, result.winner, practice), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(16.dp))
                 Button(
@@ -510,7 +512,7 @@ private fun RoundView(
     }
 }
 
-private fun theirLine(opponent: String, theirs: GameAnswer?, winner: String?): String {
+private fun theirLine(opponent: String, theirs: GameAnswer?, winner: String?, practice: Boolean = false): String {
     if (theirs == null) return "$opponent hasn't played this one yet"
     val them = when {
         theirs.choice < 0 -> "$opponent ran out of time"
@@ -518,7 +520,7 @@ private fun theirLine(opponent: String, theirs: GameAnswer?, winner: String?): S
         else -> "$opponent got it wrong"
     }
     val who = when (winner) {
-        "me" -> " · you win the round (+10 XP)"
+        "me" -> if (practice) " · you win the round" else " · you win the round (+10 XP)"
         "them" -> " · $opponent wins the round"
         "tie" -> " · a tie"
         else -> ""
@@ -559,7 +561,11 @@ private fun Summary(g: GameDetail, client: SpinUsClient, onPlayTrack: (Track) ->
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val xp = g.rounds.count { it.winner == "me" } * 10 + if (s.result == "win") 50 else 0
+                    val xp = if (s.practice) 0 else g.rounds.count { it.winner == "me" } * 10 + if (s.result == "win") 50 else 0
+                    if (s.practice) {
+                        Text("Practice game: no XP, not in your records",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (xp > 0) {
                         Spacer(Modifier.height(8.dp))
                         Box(

@@ -20,7 +20,9 @@ data class GameSummary(
     /** Ended by running out of time rather than both playing. */
     val expired: Boolean = false,
     /** "song" (Guess the Song) or "cover" (Cover Reveal). */
-    val kind: String = "song"
+    val kind: String = "song",
+    /** Against SpinUs Bot: no XP, not in records. */
+    val practice: Boolean = false
 )
 
 /** What a round was, shown once you've answered: song or album, with its art. */

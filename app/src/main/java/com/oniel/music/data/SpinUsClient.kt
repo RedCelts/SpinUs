@@ -762,7 +762,8 @@ class SpinUsClient(
             myAnswered = optInt("myAnswered"), theirAnswered = optInt("theirAnswered"),
             myScore = optInt("myScore"), theirScore = optInt("theirScore"), result = optStringOrNull("result"),
             expiresAt = optStringOrNull("expiresAt"), expired = optBoolean("expired"),
-            kind = optString("kind", "song").ifBlank { "song" }
+            kind = optString("kind", "song").ifBlank { "song" },
+            practice = optBoolean("practice")
         )
     }
 
@@ -795,8 +796,9 @@ class SpinUsClient(
     }
 
     /** Challenge a friend to "song" (Guess the Song) or "cover" (Cover Reveal): the server picks the rounds. */
-    suspend fun newGame(friendId: String, kind: String = "song"): GameSummary {
-        val body = JSONObject().put("friendId", friendId).put("kind", kind)
+    suspend fun newGame(friendId: String?, kind: String = "song", practice: Boolean = false): GameSummary {
+        val body = JSONObject().put("kind", kind)
+        if (practice) body.put("practice", true) else body.put("friendId", friendId)
         val res = executeRaw(authedRequest("/api/games").post(body.json()).build(), "new game")
             ?: throw IOException("new game failed")
         return JSONObject(res).toGameSummary()

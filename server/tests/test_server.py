@@ -1025,3 +1025,27 @@ async def test_cover_reveal_game(client):
     assert a["reveal"]["title"] and a["reveal"]["imageId"]
     # Clips are only for Guess the Song.
     assert (await client.get(f"/api/games/{g['id']}/clip/0", headers=h)).status == 404
+
+
+async def test_practice_game_against_the_bot(client):
+    import spinus_server.games as gm
+    h, me = await login(client)
+    g = await j(client, "/api/games", h, 201, "POST", {"practice": True, "kind": "song"})
+    assert g["practice"] and g["opponent"]["name"] == "SpinUs Bot" and g["status"] == "your-turn"
+    # Not in the badge.
+    assert (await j(client, "/api/recommendations/unread", h))["games"] == 0
+    d = await j(client, f"/api/games/{g['id']}", h)
+    assert "theirs" not in d["items"][0]          # the bot's answer stays hidden
+    rounds = gm.get(client.server_obj.db, g["id"])["rounds"]
+    for i, rd in enumerate(rounds):
+        a = await j(client, f"/api/games/{g['id']}/answer", h, 200, "POST", {"round": i, "choice": rd["a"], "ms": 100})
+        assert a["theirs"] is not None and a["winner"] == "me"
+    done = await j(client, f"/api/games/{g['id']}", h)
+    assert done["status"] == "done" and done["result"] == "win"
+    lst = await j(client, "/api/games", h)
+    assert lst["records"] == []                    # practice isn't in the records
+    parts = {p["key"]: p for p in (await j(client, "/api/me/level", h))["breakdown"]}
+    assert parts["game_rounds"]["count"] == 0      # nor in XP
+    # Practice games can be thrown away any time.
+    g2 = await j(client, "/api/games", h, 201, "POST", {"practice": True})
+    await j(client, f"/api/games/{g2['id']}", h, 204, "DELETE")

@@ -23,6 +23,8 @@ CLIP_MS = 5_000
 MAX_MS = 15_000  # time allowed to answer, from the clip starting
 EXPIRE_S = 48 * 3600  # a game ends 48 hours after the challenge
 EXPIRED = -2  # choice recorded for rounds not played before the game expired
+BOT = "bot"  # the practice opponent (practice games store player_b = player_a)
+BOT_NAME = "SpinUs Bot"
 
 
 class Taste:
@@ -253,6 +255,8 @@ def install(db):
         cols = {r[1] for r in db.conn.execute("PRAGMA table_info(games)")}
         if "kind" not in cols:
             db.conn.execute("ALTER TABLE games ADD COLUMN kind TEXT NOT NULL DEFAULT 'song'")
+        if "practice" not in cols:
+            db.conn.execute("ALTER TABLE games ADD COLUMN practice INTEGER NOT NULL DEFAULT 0")
 
 
 def create(db, a: str, b: str, rounds: list[dict], kind: str = "song") -> str:
@@ -262,12 +266,31 @@ def create(db, a: str, b: str, rounds: list[dict], kind: str = "song") -> str:
     return gid
 
 
+def create_practice(db, uid: str, rounds: list[dict], kind: str, rng: random.Random | None = None) -> str:
+    """A game against the bot: its answers are decided now (right about 2 times
+    in 3, in 2-9 s for songs / 3.5-11 s for covers) and stay hidden until you
+    answer each round. Practice gives no XP and doesn't count in records."""
+    rng = rng or random.Random()
+    gid = secrets.token_hex(10)
+    now = time.time()
+    with db.lock:
+        db.conn.execute("INSERT INTO games (id, created, player_a, player_b, rounds, finished, kind, practice) "
+                        "VALUES (?,?,?,?,?,NULL,?,1)", (gid, now, uid, uid, json.dumps(rounds), kind))
+        lo, hi = (3_500, 11_000) if kind == "cover" else (2_000, 9_000)
+        for i, r in enumerate(rounds):
+            right = rng.random() < 0.65
+            choice = r["a"] if right else rng.choice([k for k in range(CHOICES) if k != r["a"]])
+            db.conn.execute("INSERT INTO game_answers VALUES (?,?,?,?,?,?,?)",
+                            (gid, BOT, i, choice, rng.randint(lo, hi), int(right), now))
+    return gid
+
+
 def expire(db, now: float | None = None) -> list[str]:
     """End games older than 48 hours. Rounds not played count as wrong; a
     challenge nobody started is just removed. Returns the ids that ended."""
     now = now or time.time()
     ended = []
-    for row in db.q("SELECT id, player_a, player_b, rounds FROM games WHERE finished IS NULL AND created < ?",
+    for row in db.q("SELECT id, player_a, player_b, rounds, practice FROM games WHERE finished IS NULL AND created < ?",
                     (now - EXPIRE_S,)):
         answered = {(r["user_id"], r["round"]) for r in
                     db.q("SELECT user_id, round FROM game_answers WHERE game_id=?", (row["id"],))}
@@ -277,7 +300,7 @@ def expire(db, now: float | None = None) -> list[str]:
             continue
         n = len(json.loads(row["rounds"]))
         with db.lock:
-            for p in (row["player_a"], row["player_b"]):
+            for p in (row["player_a"], BOT if row["practice"] else row["player_b"]):
                 for i in range(n):
                     if (p, i) not in answered:
                         db.conn.execute("INSERT OR IGNORE INTO game_answers VALUES (?,?,?,?,?,?,?)",
@@ -298,6 +321,8 @@ def _load(db, gid: str) -> dict | None:
         return None
     g = dict(rows[0])
     g["rounds"] = json.loads(g["rounds"])
+    if g.get("practice"):
+        g["player_b"] = BOT
     g["answers"] = {}
     for r in db.q("SELECT * FROM game_answers WHERE game_id=?", (gid,)):
         g["answers"][(r["user_id"], r["round"])] = {"choice": r["choice"], "ms": r["ms"], "correct": bool(r["correct"])}
@@ -385,6 +410,8 @@ def xp_counts(db, uid: str) -> tuple[int, int]:
     """(rounds won, games won) over all games, for listener levels."""
     rounds = wins = 0
     for g in games_of(db, uid):
+        if g.get("practice"):
+            continue
         s = score(g)
         rounds += s["players"][uid]["won"]
         if s["winner"] == uid:
