@@ -205,6 +205,16 @@ fun HomeScreen(
         }
     }
 
+    // Inspired by friends: its own load from the server, every time Home opens
+    // (it used to ride on the picks step, which is skipped when Home comes
+    // back from the saved copy, so the shelf never loaded).
+    LaunchedEffect(refreshTick) {
+        try {
+            friendMixes = client.getFriendMixes()
+            HomeCache.friendMixes = friendMixes
+        } catch (e: Exception) { }
+    }
+
     // "You might enjoy" + "Recommended additions", once the library is loaded.
     LaunchedEffect(libraryAlbums, refreshTick) {
         if (libraryAlbums.isEmpty()) return@LaunchedEffect
@@ -261,11 +271,6 @@ fun HomeScreen(
             try { com.oniel.music.data.MixRules.build(ctx) } catch (e: Exception) { emptyList() }
         }
         HomeCache.mixes = mixes
-        // Inspired by friends (from the server; new each day).
-        try {
-            friendMixes = client.getFriendMixes()
-            HomeCache.friendMixes = friendMixes
-        } catch (e: Exception) { }
         HomeCache.picksFor = libraryAlbums
         // Save the finished Home for the next app start.
         HomeCache.data?.let { HomeDiskCache.save(context, it, picks, stations, mixes) }

@@ -937,3 +937,6 @@ families by time of day. Tracks now carry `genres` + `year`
 - New Home shelf "Inspired by friends": a mix per friend (~30 songs, new each day): about half their most-played and liked songs you haven't played much, ~30% other songs by their top artists that neither of you plays, ~20% their favorites you like too; max 3 per artist, same artist never back to back. The friend's picture is on the card.
 - With 2+ friends, a "Friends Mix" leads the shelf: songs your friends play, the ones more of them play first.
 - Server: GET /api/friends/mixes (friends who've played fewer than 5 songs get no mix yet).
+
+## v2.9.1 — Fix: "Inspired by friends" never loaded
+- The friend mixes were fetched inside the "You might enjoy" step, which is skipped whenever Home comes back from its saved copy (most app starts), so the shelf never appeared. They now load on their own every time Home opens (and on pull-to-refresh).
