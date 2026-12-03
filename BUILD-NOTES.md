@@ -932,3 +932,8 @@ families by time of day. Tracks now carry `genres` + `year`
 - Guess the Song clips are 15 s: the song plays for the whole answer time.
 - The clip starts just before a sung line: songs with synced lyrics come first (within the same "you both know it" level), and the start is picked from sung lines in the middle of the song (15–75%) with more singing following inside the clip; "(Instrumental)", "Intro", "♪" etc. don't count. Songs without synced lyrics start in the middle (30–55%).
 - Timer ring stays gold and warms to red over the last 4 s; "Listen…" for 3 s, then "Name that song!".
+
+## v2.9.0 — Inspired by friends (server 1.9.0)
+- New Home shelf "Inspired by friends": a mix per friend (~30 songs, new each day): about half their most-played and liked songs you haven't played much, ~30% other songs by their top artists that neither of you plays, ~20% their favorites you like too; max 3 per artist, same artist never back to back. The friend's picture is on the card.
+- With 2+ friends, a "Friends Mix" leads the shelf: songs your friends play, the ones more of them play first.
+- Server: GET /api/friends/mixes (friends who've played fewer than 5 songs get no mix yet).

@@ -27,6 +27,7 @@ from . import levels
 from .autotag import AutoTagger
 from . import games
 from . import notices
+from . import friendmix
 from .artwork import ArtworkFetcher
 from .library import Library, TRACK_FIELDS, embedded_picture, file_tag, fold
 
@@ -161,6 +162,7 @@ class SpinUs:
         r.add_post("/api/users/{name}/password", self.reset_password)
         r.add_get("/api/me/level", self.my_level)
         r.add_get("/api/friends", self.friends)
+        r.add_get("/api/friends/mixes", self.friend_mixes)
         r.add_get("/api/friends/requests", self.friend_requests)
         r.add_get("/api/friends/search", self.search_people)
         r.add_post("/api/friends/request", self.request_friend)
@@ -1276,6 +1278,31 @@ class SpinUs:
         for f in (self.cache / "clips").glob(f"{g['id']}-*.mp3"):
             f.unlink(missing_ok=True)
         return web.Response(status=204)
+
+    async def friend_mixes(self, request):
+        """Home: a mix inspired by each friend, plus a Friends Mix of everyone (new each day)."""
+        uid = self.uid(request)
+        idx = self.library.index
+        day = time.strftime("%Y-%m-%d")
+
+        def build():
+            out = []
+            friends = sorted(self.db.friend_ids(uid), key=lambda f: (self.db.user_name(f) or "").casefold())
+            for f in friends:
+                rng = random.Random(f"{uid}|{f}|{day}")
+                mix = friendmix.friend_mix(self.db, idx, uid, f, rng)
+                if len(mix) >= 8:
+                    out.append(("friend", f, self.db.user_name(f) or "?", mix))
+            if len(friends) >= 2:
+                mix = friendmix.blend_mix(self.db, idx, uid, friends, random.Random(f"{uid}|all|{day}"))
+                if len(mix) >= 8:
+                    out.insert(0, ("blend", "", "", mix))
+            return out
+        built = await asyncio.get_running_loop().run_in_executor(None, build)
+        return json_response({"items": [
+            {"kind": kind, "friendId": fid or None, "name": name,
+             "tracks": [self.track_json(request, t) for t in mix]}
+            for kind, fid, name, mix in built]})
 
     # ---- phone notifications
 

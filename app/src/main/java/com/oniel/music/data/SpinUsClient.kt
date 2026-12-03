@@ -882,6 +882,21 @@ class SpinUsClient(
     private fun tzOffsetMinutes(): Int =
         java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
 
+    // ---- Inspired by friends ----
+
+    /** A Home mix from a friend's listening ("friend"), or everyone's ("blend"). */
+    data class FriendMix(val kind: String, val friendId: String?, val name: String, val tracks: List<Track>)
+
+    suspend fun getFriendMixes(): List<FriendMix> {
+        val j = getJson("/api/friends/mixes", "friend mixes")
+        val arr = j.optJSONArray("items") ?: JSONArray()
+        return (0 until arr.length()).map { i ->
+            val m = arr.getJSONObject(i)
+            FriendMix(m.optString("kind"), m.optStringOrNull("friendId"), m.optString("name"),
+                (m.optJSONArray("tracks") ?: JSONArray()).toTrackList())
+        }
+    }
+
     // ---- Phone notifications ----
 
     data class Notice(val id: Long, val kind: String, val title: String, val body: String, val gameId: String?)

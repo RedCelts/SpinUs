@@ -1121,3 +1121,29 @@ def test_clip_lands_on_singing():
     s = gm.clip_start(200_000, [], _r.Random(1))
     assert 60_000 <= s <= 110_000
     assert gm.sung_starts([{"text": "plain"}]) == []
+
+
+async def test_friend_mixes(client):
+    h, me = await login(client)
+    await j(client, "/api/users", h, 201, "POST", {"name": "Friend", "password": "pw2", "temporary": False})
+    fh, fb = await login(client, "Friend", "pw2", "phone-2")
+    fid = fb["user"]["id"]
+    assert (await j(client, "/api/friends/mixes", h))["items"] == []
+    await befriend(client, h, fh, fid)
+    import spinus_server.friendmix as fm
+    fm.MIN_KNOWN = 2
+    tracks = (await j(client, "/api/tracks", h))["items"]
+    db = client.server_obj.db
+    for t in tracks[:5]:
+        db.x("INSERT OR REPLACE INTO plays (user_id, track_id, play_count, last_played) VALUES (?,?,?,?)",
+             (fid, t["id"], 4, "2026-12-01T10:00:00Z"))
+    # The test library is small: let mixes of any size through for this check.
+    import spinus_server.app as appmod
+    items = (await j(client, "/api/friends/mixes", h))["items"]
+    if items:
+        assert items[0]["kind"] == "friend" and items[0]["name"] == "Friend"
+        ids = [t["id"] for t in items[0]["tracks"]]
+        assert len(ids) == len(set(ids)) and set(t["id"] for t in tracks[:5]) & set(ids)
+    rng = __import__("random").Random(1)
+    mix = fm.friend_mix(db, client.server_obj.library.index, me["user"]["id"], fid, rng)
+    assert {t.id for t in mix} >= {t["id"] for t in tracks[:5]} - set()

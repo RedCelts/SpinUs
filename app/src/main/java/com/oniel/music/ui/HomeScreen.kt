@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.oniel.music.R
 import com.oniel.music.data.Album
 import com.oniel.music.data.SpinUsClient
@@ -100,6 +101,7 @@ fun HomeScreen(
     var picks by remember { mutableStateOf(HomeCache.picks) }
     var stations by remember { mutableStateOf(HomeCache.stations) }
     var mixes by remember { mutableStateOf(HomeCache.mixes) }
+    var friendMixes by remember { mutableStateOf(HomeCache.friendMixes) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var additions by remember { mutableStateOf(HomeCache.additions) }
     var additionsRefreshing by remember { mutableStateOf(false) }
@@ -259,6 +261,11 @@ fun HomeScreen(
             try { com.oniel.music.data.MixRules.build(ctx) } catch (e: Exception) { emptyList() }
         }
         HomeCache.mixes = mixes
+        // Inspired by friends (from the server; new each day).
+        try {
+            friendMixes = client.getFriendMixes()
+            HomeCache.friendMixes = friendMixes
+        } catch (e: Exception) { }
         HomeCache.picksFor = libraryAlbums
         // Save the finished Home for the next app start.
         HomeCache.data?.let { HomeDiskCache.save(context, it, picks, stations, mixes) }
@@ -503,6 +510,49 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // (8) Inspired by friends: a mix from each friend's listening, plus everyone's.
+            if (friendMixes.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ShelfHeader(title = "Inspired by friends")
+                }
+                item {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(friendMixes, key = { it.kind + (it.friendId ?: "") }) { fm ->
+                            val blend = fm.kind == "blend"
+                            Box {
+                                MixCard(
+                                    mix = com.oniel.music.data.Mix(
+                                        id = "friend-" + (fm.friendId ?: "all"),
+                                        title = if (blend) "Friends Mix" else "Inspired by ${fm.name}",
+                                        subtitle = if (blend) "What your friends play" else "What ${fm.name} plays & more",
+                                        tracks = fm.tracks
+                                    ),
+                                    client = client,
+                                    onClick = { player.play(fm.tracks, 0) }
+                                )
+                                // The friend's picture on the cover.
+                                if (!blend) {
+                                    Box(
+                                        Modifier
+                                            .padding(8.dp)
+                                            .size(46.dp)
+                                            .clip(androidx.compose.foundation.shape.CircleShape)
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(2.dp)
+                                    ) { UserAvatar(userName = fm.name, sizeDp = 42.dp) }
+                                } else {
+                                    Text("\uD83D\uDC65", fontSize = 26.sp, modifier = Modifier.padding(10.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -732,6 +782,7 @@ object HomeCache {
     @Volatile var picksFor: List<Album>? = null
     @Volatile var stations: List<ArtistStation> = emptyList()
     @Volatile var mixes: List<com.oniel.music.data.Mix> = emptyList()
+    @Volatile var friendMixes: List<SpinUsClient.FriendMix> = emptyList()
     /** "Recommended additions" last shown (saves a file read on every return to Home). */
     @Volatile var additions: List<com.oniel.music.data.Addition> = emptyList()
 
@@ -761,6 +812,7 @@ object HomeCache {
         picksFor = null
         stations = emptyList()
         mixes = emptyList()
+        friendMixes = emptyList()
         additions = emptyList()
     }
 }
