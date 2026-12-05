@@ -183,11 +183,21 @@ fun LoginScreen(
                         }
                     } catch (e: Exception) {
                         val msg = e.message.orEmpty()
+                        val code = Regex("HTTP (\\d{3})").find(msg)?.groupValues?.get(1)?.toIntOrNull()
                         error = when {
-                            "HTTP 401" in msg -> "Wrong username or password."
+                            code == 401 -> "Wrong username or password."
                             "not a SpinUs server" in msg ->
-                                "That address answered, but it isn't a SpinUs server. SpinUs no longer uses Jellyfin: use the SpinUs server's address (port 8484)."
-                            else -> "Could not reach the server. Check the address and that the SpinUs server is running."
+                                "That address answered, but not as a SpinUs server (a login page or another site?). Use the SpinUs server's address."
+                            code == 403 ->
+                                "Blocked before it reached SpinUs (HTTP 403). If you use Cloudflare: turn off Bot Fight Mode / Browser Integrity Check for this address, and don't put Cloudflare Access in front of it."
+                            code != null && code in 520..530 || code in listOf(502, 503, 504) ->
+                                "The address works but can't reach SpinUs behind it (HTTP $code). Check the tunnel / nginx points to the SpinUs server (port 8484)."
+                            code != null -> "The server answered with an error (HTTP $code)."
+                            e is java.net.UnknownHostException -> "Can't find that address (no such name). Check the spelling."
+                            e is javax.net.ssl.SSLException -> "The secure (https) connection failed: ${e.message}"
+                            e is java.net.SocketTimeoutException -> "No answer from the server (timed out)."
+                            else -> "Could not reach the server. Check the address and that the SpinUs server is running." +
+                                (if (msg.isNotBlank()) "\n($msg)" else "")
                         }
                     } finally {
                         busy = false

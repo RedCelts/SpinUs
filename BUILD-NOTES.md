@@ -940,3 +940,6 @@ families by time of day. Tracks now carry `genres` + `year`
 
 ## v2.9.1 — Fix: "Inspired by friends" never loaded
 - The friend mixes were fetched inside the "You might enjoy" step, which is skipped whenever Home comes back from its saved copy (most app starts), so the shelf never appeared. They now load on their own every time Home opens (and on pull-to-refresh).
+
+## v2.9.2 — Sign-in says why it failed
+- Instead of always "Could not reach the server": HTTP 403 (blocked, e.g. Cloudflare Bot Fight Mode / Access), 502–504 and 520–530 (proxy/tunnel can't reach SpinUs), other HTTP codes, unknown name, https (SSL) failure, timeout; otherwise the underlying error is shown.
