@@ -14,6 +14,7 @@ import logging
 import mimetypes
 import os
 import random
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -218,6 +219,7 @@ class SpinUs:
         r.add_get("/api/admin/meta", self.meta_search)
         r.add_get("/api/admin/meta/suggest", self.meta_suggest)
         r.add_post("/api/admin/meta/bulk", self.meta_bulk)
+        r.add_post("/api/admin/meta/use-folders", self.meta_use_folders)
         r.add_get("/api/admin/autofix", self.autofix_status)
         r.add_post("/api/admin/autofix", self.autofix_start)
         r.add_delete("/api/admin/autofix", self.autofix_stop)
@@ -1557,13 +1559,73 @@ class SpinUs:
             hay = lambda o: o.folded + " " + fold(o.artist)
         else:
             hay = lambda o: o.folded
+        if kind == "song":  # songs also match by their folder names
+            hay = lambda o: o.folded + " " + fold(self._folder(o)[0])
         items = [o for o in table.values() if all(w in hay(o) for w in words)]
         if request.query.get("edited") == "1":
             items = [o for o in items if self._edited(kind, o.id)]
-        name = (lambda o: o.title) if kind == "song" else (lambda o: o.name)
+        if kind == "song":
+            # Grouped by folder: Artist folder / Album folder, songs in disc/track order.
+            items.sort(key=lambda o: (fold(self._folder(o)[0]), o.disc or 0, o.track or 0, fold(o.title)))
+            limit = self.limit(request, 300)
+            shown = items[:limit]
+            groups: dict[str, dict] = {}
+            for o in shown:
+                folder, album, artist = self._folder(o)
+                g = groups.setdefault(folder, {"folder": folder, "album": album, "albumArtist": artist,
+                                               "ids": [], "matches": True})
+                g["ids"].append(o.id)
+                if (album and o.album != album) or (artist and o.album_artist != artist):
+                    g["matches"] = False
+            out = []
+            for o in shown:
+                d = self._meta_summary(kind, o)
+                d["folder"] = self._folder(o)[0]
+                out.append(d)
+            return json_response({"total": len(items), "items": out, "groups": list(groups.values())})
+        name = lambda o: o.name
         items.sort(key=lambda o: fold(name(o)))
         limit = self.limit(request, 80)
         return json_response({"total": len(items), "items": [self._meta_summary(kind, o) for o in items[:limit]]})
+
+    _DISC_DIR = re.compile(r"^(cd|disc|disk|disco)\s*\d+$", re.I)
+    _YEAR = re.compile(r"\s*[\(\[]\s*\d{4}\s*[\)\]]\s*$|^\s*\d{4}\s*-\s+")
+
+    def _folder(self, t) -> tuple[str, str | None, str | None]:
+        """(folder, album from folder name, album artist from the folder above).
+        Music/Barak/Generación (2017)/CD1/01.mp3 -> ("Barak/Generación (2017)", "Generación", "Barak")."""
+        dirs = list(t.path.relative_to(self.library.root).parts[:-1])
+        if dirs and self._DISC_DIR.match(dirs[-1]):
+            dirs = dirs[:-1]
+        folder = "/".join(dirs)
+        if len(dirs) >= 2:
+            return folder, self._YEAR.sub("", dirs[-1]).strip() or dirs[-1], dirs[-2]
+        if len(dirs) == 1:
+            return folder, None, dirs[0]
+        return folder, None, None
+
+    async def meta_use_folders(self, request):
+        """Album = album folder name, album artist = the artist folder above it.
+        {"folders": [...]} or {"all": true}."""
+        self.require_admin(request)
+        body = await request.json()
+        want = set(body.get("folders") or [])
+        n = 0
+        for t in list(self.library.index.tracks.values()):
+            folder, album, artist = self._folder(t)
+            if not (body.get("all") or folder in want) or not (album or artist):
+                continue
+            fields = {}
+            if album and t.album != album:
+                fields["album"] = album
+            if artist and t.album_artist != artist:
+                fields["albumArtist"] = artist
+            if fields:
+                self._apply_fields("song", t, fields)
+                n += 1
+        if n:
+            await self._rebuild()
+        return json_response({"updated": n})
 
     async def meta_suggest(self, request):
         """Names already in the library, for type-ahead in the editor."""

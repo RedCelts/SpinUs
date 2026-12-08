@@ -68,6 +68,11 @@
   #bulkBar button { padding:7px 12px; font-size:14px; }
   .res input.sel { width:20px; height:20px; margin:0; flex:none; accent-color:var(--accent); }
   .res li.picked { background:#26262e; }
+  .res li.fold { cursor:default; margin-top:12px; padding:8px 4px 6px; border-bottom:1px solid var(--line); border-radius:0; }
+  .res li.fold:hover { background:none; }
+  .res li.fold b { font-size:14px; white-space:normal; }
+  .res li.fold .t span { white-space:normal; }
+  .pill.ok-pill { color:#6fdc9a; border-color:#6fdc9a; }
   .ok { color:#6fdc9a; min-height:1.2em; margin:6px 0 0; }
   a.link { color:var(--accent); cursor:pointer; text-decoration:none; }
   .field { position:relative; }
@@ -452,11 +457,28 @@ $("mEdited").onchange = metaSearch;
 
 async function metaSearch() {
   const q = $("mq").value.trim();
-  const r = await api("/api/admin/meta?type=" + mKind + "&q=" + encodeURIComponent(q) + ($("mEdited").checked ? "&edited=1" : "") + "&limit=80");
+  const r = await api("/api/admin/meta?type=" + mKind + "&q=" + encodeURIComponent(q) + ($("mEdited").checked ? "&edited=1" : "") + "&limit=" + (mKind === "song" ? 300 : 80));
   $("mCount").textContent = r.total + " " + KNAME[mKind] + (r.total > r.items.length ? " · showing " + r.items.length + ", search to narrow down" : "");
+  const off = (r.groups || []).filter(g => !g.matches && (g.album || g.albumArtist)).length;
+  if (mKind === "song" && off && !selecting) {
+    const fix = el("a", { className: "link", textContent: " · Use folder names for every folder", style: "margin-left:4px" });
+    fix.onclick = async () => {
+      if (!confirm("Set every song's album to its folder name and album artist to the artist folder above it, for your whole library?")) return;
+      try { const x = await api("/api/admin/meta/use-folders", { method: "POST", body: JSON.stringify({ all: true }) });
+            suggest = null; await metaSearch(); $("mCount").textContent = "Updated " + x.updated + " songs. " + $("mCount").textContent; }
+      catch (e) { alert(e.message); }
+    };
+    $("mCount").append(fix);
+  }
   $("mRes").innerHTML = "";
   shownIds = r.items.map(it => it.id);
+  const groups = new Map((r.groups || []).map(g => [g.folder, g]));
+  let lastFolder = null;
   for (const it of r.items) {
+    if (mKind === "song" && it.folder !== lastFolder) {
+      lastFolder = it.folder;
+      $("mRes").append(folderHeader(groups.get(it.folder) || { folder: it.folder, ids: [], matches: true }));
+    }
     const pic = it.imageTag ? el("img", { src: imgUrl(it.imageId, it.imageTag, 120), loading: "lazy" }) : el("div", { className: "ph" });
     const li = el("li", { className: mKind === "artist" ? "round" : "" }, pic,
       el("div", { className: "t" }, el("b", { textContent: it.name }), el("span", { textContent: it.subtitle || "" })));
@@ -472,6 +494,37 @@ async function metaSearch() {
     } else li.onclick = () => openItem(mKind, it.id);
     $("mRes").append(li);
   }
+}
+
+// One header per folder: Artist folder / Album folder.
+function folderHeader(g) {
+  const li = el("li", { className: "fold" });
+  const t = el("div", { className: "t" },
+    el("b", { textContent: "📁 " + (g.folder || "(music folder)") }),
+    el("span", { textContent: [g.album && "Album: " + g.album, g.albumArtist && "Album artist: " + g.albumArtist,
+                               g.ids.length + " song" + (g.ids.length === 1 ? "" : "s")].filter(Boolean).join(" · ") }));
+  li.append(t);
+  if (selecting) {
+    const all = g.ids.length && g.ids.every(id => selected.has(id));
+    const cb = el("input", { type: "checkbox", className: "sel", checked: all });
+    li.prepend(cb);
+    li.onclick = () => {
+      if (all) g.ids.forEach(id => selected.delete(id)); else g.ids.forEach(id => selected.set(id, ""));
+      bulkUpdate(); metaSearch();
+    };
+  } else if (g.album || g.albumArtist) {
+    if (g.matches) li.append(el("span", { className: "pill ok-pill", textContent: "✓ matches" }));
+    else {
+      const b = el("button", { className: "ghost", textContent: "Use folder names", style: "padding:5px 9px;font-size:13px;flex:none" });
+      b.onclick = async e => {
+        e.stopPropagation(); b.disabled = true;
+        try { await api("/api/admin/meta/use-folders", { method: "POST", body: JSON.stringify({ folders: [g.folder] }) }); suggest = null; metaSearch(); }
+        catch (err) { alert(err.message); b.disabled = false; }
+      };
+      li.append(b);
+    }
+  }
+  return li;
 }
 
 async function openItem(kind, id) {

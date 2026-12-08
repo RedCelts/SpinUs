@@ -1181,3 +1181,32 @@ def test_autofix_replaces_old_spanish_bios(tmp_path):
     tagger.wiki_bio = lambda n, langs: None
     tagger.do_artist(art)
     assert ("artist", "a1") not in db.e
+
+
+async def test_songs_grouped_by_folder(client):
+    h, _ = await login(client)
+    r = await j(client, "/api/admin/meta?type=song", h)
+    g = {g["folder"]: g for g in r["groups"]}
+    first = g["Test Artist/First Album (2021)"]
+    assert first["album"] == "First Album" and first["albumArtist"] == "Test Artist" and first["matches"]
+    assert len(first["ids"]) == 3
+    second = g["Test Artist/Second Album"]  # CD1/CD2 folders belong to the album
+    assert second["album"] == "Second Album" and len(second["ids"]) == 2
+    assert g["Other Band/Lossless"]["matches"]
+    await j(client, "/api/admin/meta/bulk", h, 200, "POST",
+            {"ids": g["Other Band/Lossless"]["ids"], "fields": {"album": "Wrong", "albumArtist": "Nobody"}})
+    g = {g["folder"]: g for g in (await j(client, "/api/admin/meta?type=song", h))["groups"]}
+    assert g["Other Band/Lossless"]["matches"] is False
+    assert g["Loose"]["album"] is None and g["Loose"]["albumArtist"] == "Loose"
+    # Songs come in folder order, then disc/track.
+    ids = [it["id"] for it in r["items"]]
+    assert ids.index(first["ids"][0]) < ids.index(first["ids"][2])
+    # Search by folder name.
+    assert {it["folder"] for it in (await j(client, "/api/admin/meta?type=song&q=lossless", h))["items"]} == {"Other Band/Lossless"}
+
+    r = await j(client, "/api/admin/meta/use-folders", h, 200, "POST", {"folders": ["Other Band/Lossless"]})
+    assert r["updated"] == 1
+    t = next(t for t in (await j(client, "/api/tracks", h))["items"] if t["title"] == "Alac Song")
+    assert t["album"] == "Lossless" and t["albumArtist"] == "Other Band"
+    g = {g["folder"]: g for g in (await j(client, "/api/admin/meta?type=song", h))["groups"]}
+    assert g["Other Band/Lossless"]["matches"]
